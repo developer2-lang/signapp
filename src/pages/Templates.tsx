@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { TemplateCard } from '../components/templates/TemplateCard';
 import { TemplateEditor } from '../components/templates/TemplateEditor';
+import { TemplateUpload } from '../components/templates/TemplateUpload';
 
 import {
   listTemplates,
@@ -17,6 +18,8 @@ export function Templates() {
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
 
   async function loadTemplates() {
     try {
@@ -45,6 +48,10 @@ export function Templates() {
     setEditorOpen(true);
   };
 
+  const openUpload = () => {
+    setUploadOpen(true);
+  };
+
   const openEdit = (id: string) => {
     setEditId(id);
     setEditorOpen(true);
@@ -66,12 +73,20 @@ export function Templates() {
       <div className="section-title">
         <h2>Document templates</h2>
 
-        <button
-          className="btn primary"
-          onClick={openNew}
-        >
-          ＋ New template
-        </button>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <button
+            className="btn primary"
+            onClick={openNew}
+          >
+            ＋ New template
+          </button>
+          <button
+            className="btn ghost"
+            onClick={openUpload}
+          >
+            Upload Template
+          </button>
+        </div>
       </div>
 
       <p className="muted" style={{ marginBottom: 14 }}>
@@ -112,6 +127,14 @@ export function Templates() {
         editingId={editId}
         onClose={() => {
           setEditorOpen(false);
+          loadTemplates();
+        }}
+      />
+
+      <TemplateUpload
+        open={uploadOpen}
+        onClose={() => {
+          setUploadOpen(false);
           loadTemplates();
         }}
       />
