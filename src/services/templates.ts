@@ -10,7 +10,7 @@ import { detectMergeFields, toErrorMessage } from '../lib/utils';
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Storage bucket that holds uploaded template source files (stays PRIVATE). */
-export const TEMPLATE_FILE_BUCKET = 'template-files';
+export const TEMPLATE_FILE_BUCKET = 'templates pdf';
 
 /** Allowed document-template upload extensions. */
 const ALLOWED_EXTS = ['docx', 'doc', 'pdf', 'html', 'htm'];
@@ -175,11 +175,23 @@ export async function saveTemplate(
 export async function deleteTemplate(id: string): Promise<void> {
   console.log('Deleting template:', id);
 
+  // Fetch the template to get the storage_path before deleting the row.
+  const { data: row } = await supabase
+    .from('templates')
+    .select('storage_path')
+    .eq('id', id)
+    .single();
+
   const { error } = await supabase.from('templates').delete().eq('id', id);
 
   if (error) {
     console.error('Supabase template error:', error);
     throw error;
+  }
+
+  // Remove the stored file from Storage (best-effort, don't block on failure).
+  if (row?.storage_path) {
+    await supabase.storage.from(TEMPLATE_FILE_BUCKET).remove([row.storage_path]);
   }
 }
 
@@ -245,7 +257,7 @@ export interface TemplateUploadResult {
 /**
  * Upload an existing document template file and create a Template record from it.
  *
- * Stores the original file bytes in the private "template-files" Storage bucket,
+ * Stores the original file bytes in the private "templates pdf" Storage bucket,
  * extracts the body text (when possible) to detect merge fields automatically,
  * and inserts a row into the existing templates table. Creates the template via
  * the same saveTemplate path used by "+ New template" so the new record is fully
@@ -279,8 +291,8 @@ export async function uploadTemplateFile(
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
   const unique = generateUniqueId();
   const safeName = sanitizeFileName(file.name);
-  // Path: {unique}-{safeName} — id-scoped so other templates can't collide.
-  const storagePath = `${unique}-${safeName}`;
+  // Path: {unique}/{safeName} — id-scoped folder with original filename.
+  const storagePath = `${unique}/${safeName}`;
 
   // 1. Upload the original file to Storage FIRST.
   const { error: uploadError } = await supabase.storage
@@ -297,7 +309,7 @@ export async function uploadTemplateFile(
       name: trimmedName,
       kind,
       body,
-      letterhead: null,
+      letterhead: storagePath,
       originalFilePath: storagePath,
       originalFilename: file.name,
       originalMimeType: ext,

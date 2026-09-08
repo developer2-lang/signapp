@@ -15,23 +15,28 @@
 -- 1. Storage bucket for uploaded template files (private)
 -- -----------------------------------------------------------------------------
 insert into storage.buckets (id, name, public)
-values ('template-files', 'template-files', false)
+values ('templates pdf', 'templates pdf', false)
 on conflict (id) do nothing;
 
 -- The app uses the publishable key without Supabase Auth yet (same pattern as
 -- the attachments and signed-pdf buckets). Paths are template id-scoped UUIDs so
 -- one template can never read another's source file without knowing its id.
+-- NOTE: bucket id contains a space ("templates pdf"). The Supabase SDK encodes
+-- it automatically — do not URL-encode it manually in the client.
+drop policy if exists "template_files_insert_anon" on storage.objects;
 create policy "template_files_insert_anon" on storage.objects
   for insert to anon, authenticated
-  with check (bucket_id = 'template-files');
+  with check (bucket_id = 'templates pdf');
 
+drop policy if exists "template_files_select_anon" on storage.objects;
 create policy "template_files_select_anon" on storage.objects
   for select to anon, authenticated
-  using (bucket_id = 'template-files');
+  using (bucket_id = 'templates pdf');
 
+drop policy if exists "template_files_delete_anon" on storage.objects;
 create policy "template_files_delete_anon" on storage.objects
   for delete to anon, authenticated
-  using (bucket_id = 'template-files');
+  using (bucket_id = 'templates pdf');
 
 -- -----------------------------------------------------------------------------
 -- 2. Add source-file reference columns to the existing templates table
