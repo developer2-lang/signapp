@@ -11,7 +11,7 @@ import {
 
 import type { Template } from '../types/template';
 
-export function Templates() {
+export function Templates({ onEditTemplate }: { onEditTemplate: (id: string) => void }) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -53,8 +53,7 @@ export function Templates() {
   };
 
   const openEdit = (id: string) => {
-    setEditId(id);
-    setEditorOpen(true);
+    onEditTemplate(id);
   };
 
   const doDelete = async (id: string) => {

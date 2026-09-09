@@ -12,14 +12,20 @@ type Tab = 'dash' | 'envelopes' | 'templates' | 'template-editor' | 'people' | '
 export function AdminShell() {
   const [tab, setTab] = useState<Tab>('dash');
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
 
   const go = (t: Tab) => {
     setTab(t);
     if (t !== 'detail') setDetailId(null);
+    if (t !== 'template-editor') setEditingTemplateId(null);
   };
   const openEnvelope = (id: string) => {
     setDetailId(id);
     setTab('detail');
+  };
+  const openTemplateEditor = (templateId?: string) => {
+    setEditingTemplateId(templateId ?? null);
+    setTab('template-editor');
   };
 
   return (
@@ -46,8 +52,13 @@ export function AdminShell() {
       </div>
       {tab === 'dash' && <Dashboard onOpenEnvelope={openEnvelope} />}
       {tab === 'envelopes' && <Envelopes onOpenEnvelope={openEnvelope} />}
-      {tab === 'templates' && <Templates />}
-      {tab === 'template-editor' && <TemplateEditorPage onBack={() => go('templates')} />}
+      {tab === 'templates' && <Templates onEditTemplate={openTemplateEditor} />}
+      {tab === 'template-editor' && (
+        <TemplateEditorPage
+          onBack={() => go('templates')}
+          initialTemplateId={editingTemplateId}
+        />
+      )}
       {tab === 'people' && <People />}
       {tab === 'settings' && <Settings />}
       {tab === 'detail' && detailId && (

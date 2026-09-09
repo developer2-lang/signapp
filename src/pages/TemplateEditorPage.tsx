@@ -35,7 +35,13 @@ function nextSpot(elements: EditorElement[]): { x: number; y: number } {
   return { x: 56, y: Math.min(Math.max(y, 60), PAGE_H - 120) };
 }
 
-export function TemplateEditorPage({ onBack }: { onBack: () => void }) {
+export function TemplateEditorPage({
+  onBack,
+  initialTemplateId,
+}: {
+  onBack: () => void;
+  initialTemplateId?: string | null;
+}) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [name, setName] = useState('');
   const [kind, setKind] = useState<TemplateKind>('employee');
@@ -57,9 +63,23 @@ export function TemplateEditorPage({ onBack }: { onBack: () => void }) {
   const pendingImageId = useRef<string | null>(null);
 
   useEffect(() => {
+    let disposed = false;
     listTemplates()
-      .then(setTemplates)
+      .then((data) => {
+        if (disposed) return;
+        setTemplates(data);
+        if (initialTemplateId) {
+          const t = data.find((x) => x.id === initialTemplateId);
+          if (t) {
+            applyTemplate(t);
+          }
+        }
+      })
       .catch((e) => console.error('Failed to load templates for editor', e));
+    return () => {
+      disposed = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const markDirty = useCallback(() => setDirty(true), []);
@@ -77,6 +97,38 @@ export function TemplateEditorPage({ onBack }: { onBack: () => void }) {
     setPreview(false);
   };
 
+  const applyTemplate = (t: Template) => {
+    setName(t.name);
+    setKind(t.kind);
+    setLayoutId(t.id);
+    setLetterhead(t.letterhead);
+    setOriginalMeta({
+      originalFilePath: t.originalFilePath,
+      originalFilename: t.originalFilename,
+      originalMimeType: t.originalMimeType,
+    });
+    if (t.layout && Array.isArray(t.layout.elements)) {
+      setElements(t.layout.elements.map(cloneElement));
+    } else if (t.body.trim()) {
+      const lines = t.body.split('\n').length;
+      const seed = createElement('paragraph', 56, 56);
+      setElements([
+        {
+          ...seed,
+          text: t.body.trim(),
+          width: 540,
+          height: Math.max(90, lines * 22 + 40),
+        },
+      ]);
+    } else {
+      setElements([]);
+    }
+    setSelectedId(null);
+    setEditingId(null);
+    setDirty(false);
+    setPreview(false);
+  };
+
   const loadTemplate = (id: string) => {
     if (!id) {
       resetToBlank();
@@ -85,35 +137,7 @@ export function TemplateEditorPage({ onBack }: { onBack: () => void }) {
     const t = templates.find((x) => x.id === id);
     if (!t) return;
     if (confirm(`Open "${t.name}" in the editor? Unsaved changes will be lost.`)) {
-      setName(t.name);
-      setKind(t.kind);
-      setLayoutId(t.id);
-      setLetterhead(t.letterhead);
-      setOriginalMeta({
-        originalFilePath: t.originalFilePath,
-        originalFilename: t.originalFilename,
-        originalMimeType: t.originalMimeType,
-      });
-      if (t.layout && Array.isArray(t.layout.elements)) {
-        setElements(t.layout.elements.map(cloneElement));
-      } else if (t.body.trim()) {
-        const lines = t.body.split('\n').length;
-        const seed = createElement('paragraph', 56, 56);
-        setElements([
-          {
-            ...seed,
-            text: t.body.trim(),
-            width: 540,
-            height: Math.max(90, lines * 22 + 40),
-          },
-        ]);
-      } else {
-        setElements([]);
-      }
-      setSelectedId(null);
-      setEditingId(null);
-      setDirty(false);
-      setPreview(false);
+      applyTemplate(t);
     }
   };
 
