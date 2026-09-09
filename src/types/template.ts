@@ -1,3 +1,5 @@
+import type { TemplateEditorLayout } from './template-editor';
+
 export type TemplateKind = 'employee' | 'vendor';
 
 export interface Template {
@@ -13,4 +15,6 @@ export interface Template {
   originalFilename?: string | null;
   /** optional original uploaded document MIME type */
   originalMimeType?: string | null;
+  /** optional visual layout produced by the Template Editor (newer templates) */
+  layout?: TemplateEditorLayout | null;
 }

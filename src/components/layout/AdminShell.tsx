@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { Dashboard } from '../../pages/Dashboard';
 import { Envelopes } from '../../pages/Envelopes';
 import { Templates } from '../../pages/Templates';
+import { TemplateEditorPage } from '../../pages/TemplateEditorPage';
 import { People } from '../../pages/People';
 import { Settings } from '../../pages/Settings';
 import { EnvelopeDetails } from '../../pages/EnvelopeDetails';
 
-type Tab = 'dash' | 'envelopes' | 'templates' | 'people' | 'settings' | 'detail';
+type Tab = 'dash' | 'envelopes' | 'templates' | 'template-editor' | 'people' | 'settings' | 'detail';
 
 export function AdminShell() {
   const [tab, setTab] = useState<Tab>('dash');
@@ -33,6 +34,9 @@ export function AdminShell() {
         <button className={tab === 'templates' ? 'on' : ''} onClick={() => go('templates')}>
           Templates
         </button>
+        <button className={tab === 'template-editor' ? 'on' : ''} onClick={() => go('template-editor')}>
+          Template Editor
+        </button>
         <button className={tab === 'people' ? 'on' : ''} onClick={() => go('people')}>
           People
         </button>
@@ -43,6 +47,7 @@ export function AdminShell() {
       {tab === 'dash' && <Dashboard onOpenEnvelope={openEnvelope} />}
       {tab === 'envelopes' && <Envelopes onOpenEnvelope={openEnvelope} />}
       {tab === 'templates' && <Templates />}
+      {tab === 'template-editor' && <TemplateEditorPage onBack={() => go('templates')} />}
       {tab === 'people' && <People />}
       {tab === 'settings' && <Settings />}
       {tab === 'detail' && detailId && (

@@ -4,6 +4,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 
 import type { Template, TemplateKind } from '../types/template';
+import type { TemplateEditorLayout } from '../types/template-editor';
 import { getTypeMaps, type TypeMaps } from './peopleTypes';
 import { detectMergeFields, toErrorMessage } from '../lib/utils';
 
@@ -58,9 +59,28 @@ export interface TemplateInput {
   originalFilename?: string | null;
   /** optional original uploaded document MIME/ext */
   originalMimeType?: string | null;
+  /**
+   * optional visual layout from the Template Editor. When omitted the existing
+   * `editor_layout` column (if any) is left untouched, so the classic text
+   * editor never clobbers a visual layout.
+   */
+  layout?: TemplateEditorLayout | null;
 }
 
 function rowToTemplate(row: any, maps: TypeMaps): Template {
+  let layout: TemplateEditorLayout | null = null;
+  const raw = row.editor_layout;
+  if (raw != null) {
+    if (typeof raw === 'string') {
+      try {
+        layout = JSON.parse(raw);
+      } catch {
+        layout = null;
+      }
+    } else {
+      layout = raw as TemplateEditorLayout;
+    }
+  }
   return {
     id: row.id,
     name: row.name,
@@ -70,6 +90,7 @@ function rowToTemplate(row: any, maps: TypeMaps): Template {
     originalFilePath: row.original_file_path ?? null,
     originalFilename: row.original_filename ?? null,
     originalMimeType: row.original_mime_type ?? null,
+    layout,
   };
 }
 
@@ -139,6 +160,9 @@ export async function saveTemplate(
       : {}),
     ...(input.originalMimeType !== undefined
       ? { original_mime_type: input.originalMimeType }
+      : {}),
+    ...(input.layout !== undefined
+      ? { editor_layout: input.layout }
       : {}),
   };
 
