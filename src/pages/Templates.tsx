@@ -8,6 +8,7 @@ import {
   listTemplates,
   deleteTemplate,
 } from '../services/templates';
+import { toErrorMessage } from '../lib/utils';
 
 import type { Template } from '../types/template';
 
@@ -62,8 +63,12 @@ export function Templates({ onEditTemplate }: { onEditTemplate: (id: string) => 
         'Delete this template? Existing envelopes keep their own copy of the text.'
       )
     ) {
-      await deleteTemplate(id);
-      await loadTemplates();
+      try {
+        await deleteTemplate(id);
+        await loadTemplates();
+      } catch (err) {
+        setError(toErrorMessage(err));
+      }
     }
   };
 

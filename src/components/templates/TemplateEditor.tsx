@@ -25,6 +25,7 @@ export function TemplateEditor({
   const [body, setBody] = useState('');
   const [letterhead, setLetterhead] = useState<string | null>(null);
   const [fileStatus, setFileStatus] = useState('');
+  const [saving, setSaving] = useState(false);
   const fileStatusRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -91,20 +92,22 @@ export function TemplateEditor({
     ev.target.value = '';
   };
 
-  const save = () => {
+  const save = async () => {
+    if (saving) return;
     if (!name.trim() || !body.trim()) {
       pushToast('Name and body are required');
       return;
     }
-    console.log('Creating template:', {
-      name: name.trim(),
-      kind,
-      body,
-      letterhead,
-    });
-    saveTemplate(editingId, { name: name.trim(), kind, body, letterhead });
-    pushToast('Template saved');
-    onClose();
+    setSaving(true);
+    try {
+      await saveTemplate(editingId, { name: name.trim(), kind, body, letterhead });
+      pushToast('Template saved');
+      onClose();
+    } catch (err) {
+      pushToast('Could not save template: ' + toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -176,11 +179,11 @@ export function TemplateEditor({
         />
       </Field>
       <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-        <button className="btn ghost" onClick={onClose}>
+        <button className="btn ghost" onClick={onClose} disabled={saving}>
           Cancel
         </button>
-        <button className="btn primary" onClick={save}>
-          Save template
+        <button className="btn primary" onClick={save} disabled={saving}>
+          {saving ? 'Saving…' : 'Save template'}
         </button>
       </div>
     </Modal>

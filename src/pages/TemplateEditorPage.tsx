@@ -12,7 +12,11 @@ import {
 } from '../components/templateEditor/editorModel';
 import { compressImage, toErrorMessage, uid } from '../lib/utils';
 import { pushToast } from '../lib/toast';
-import { listTemplates, saveTemplate } from '../services/templates';
+import {
+  downloadTemplateSource,
+  listTemplates,
+  saveTemplate,
+} from '../services/templates';
 import type { Template, TemplateKind } from '../types/template';
 import type { EditorElement, TemplateEditorLayout } from '../types/template-editor';
 import '../styles/template-editor.css';
@@ -35,6 +39,64 @@ function nextSpot(elements: EditorElement[]): { x: number; y: number } {
   return { x: 56, y: Math.min(Math.max(y, 60), PAGE_H - 120) };
 }
 
+function OriginalPdfPreview({
+  path,
+  fileName,
+}: {
+  path: string;
+  fileName: string | null;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    let objectUrl: string | null = null;
+    setUrl(null);
+    setError(null);
+
+    downloadTemplateSource(path)
+      .then((file) => {
+        if (disposed) return;
+        objectUrl = URL.createObjectURL(file);
+        setUrl(objectUrl);
+      })
+      .catch((err) => {
+        if (!disposed) setError(toErrorMessage(err));
+      });
+
+    return () => {
+      disposed = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path]);
+
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 10 }}>
+        <h3>Original template</h3>
+        <span className="muted">{fileName ?? 'Uploaded PDF'}</span>
+      </div>
+      <p className="muted" style={{ marginBottom: 12 }}>
+        This is the uploaded PDF exactly as provided. Switch to Edit content to change its extracted text.
+      </p>
+      {error ? (
+        <p role="alert" style={{ color: 'var(--danger)' }}>
+          {error}
+        </p>
+      ) : url ? (
+        <iframe
+          title={`Original template: ${fileName ?? 'PDF'}`}
+          src={url}
+          style={{ width: '100%', height: '78vh', minHeight: 600, border: '1px solid var(--line)' }}
+        />
+      ) : (
+        <p className="muted">Loading original PDF…</p>
+      )}
+    </div>
+  );
+}
+
 export function TemplateEditorPage({
   onBack,
   initialTemplateId,
@@ -48,6 +110,7 @@ export function TemplateEditorPage({
   const [elements, setElements] = useState<EditorElement[]>([]);
   const [layoutId, setLayoutId] = useState<string | null>(null);
   const [letterhead, setLetterhead] = useState<string | null>(null);
+  const [showOriginal, setShowOriginal] = useState(false);
   const [originalMeta, setOriginalMeta] = useState<{
     originalFilePath?: string | null;
     originalFilename?: string | null;
@@ -90,6 +153,7 @@ export function TemplateEditorPage({
     setElements([]);
     setLayoutId(null);
     setLetterhead(null);
+    setShowOriginal(false);
     setOriginalMeta({});
     setSelectedId(null);
     setEditingId(null);
@@ -107,6 +171,7 @@ export function TemplateEditorPage({
       originalFilename: t.originalFilename,
       originalMimeType: t.originalMimeType,
     });
+    setShowOriginal(t.originalMimeType?.toLowerCase() === 'pdf' && !!t.originalFilePath);
     if (t.layout && Array.isArray(t.layout.elements)) {
       setElements(t.layout.elements.map(cloneElement));
     } else if (t.body.trim()) {
@@ -291,8 +356,13 @@ export function TemplateEditorPage({
       letterhead,
       ...originalMeta,
     };
+    const viewingOriginalPdf =
+      showOriginal && originalMeta.originalMimeType?.toLowerCase() === 'pdf';
     try {
-      const saved = await saveTemplate(layoutId, { ...base, layout });
+      const saved = await saveTemplate(
+        layoutId,
+        viewingOriginalPdf ? base : { ...base, layout },
+      );
       setLayoutId(saved.id);
       setDirty(false);
       pushToast('Template saved');
@@ -300,6 +370,10 @@ export function TemplateEditorPage({
       if (updated) setTemplates(updated);
     } catch (err) {
       const msg = toErrorMessage(err);
+      if (viewingOriginalPdf) {
+        pushToast('Could not save template: ' + msg);
+        return;
+      }
       try {
         await saveTemplate(layoutId, base);
         setDirty(false);
@@ -398,6 +472,9 @@ export function TemplateEditorPage({
   }, [preview, selectedId, editingId, elements]);
 
   const selected = elements.find((e) => e.id === selectedId) ?? null;
+  const isOriginalPdf =
+    originalMeta.originalMimeType?.toLowerCase() === 'pdf' &&
+    !!originalMeta.originalFilePath;
 
   return (
     <div>
@@ -454,9 +531,33 @@ export function TemplateEditorPage({
               </option>
             ))}
           </select>
-          <button className="btn ghost" onClick={() => setPreview(true)}>
-            Preview
-          </button>
+          {isOriginalPdf && (
+            <>
+              <button
+                className={showOriginal ? 'btn primary' : 'btn ghost'}
+                onClick={() => {
+                  setPreview(false);
+                  setShowOriginal(true);
+                }}
+              >
+                Original PDF
+              </button>
+              <button
+                className={!showOriginal ? 'btn primary' : 'btn ghost'}
+                onClick={() => {
+                  setPreview(false);
+                  setShowOriginal(false);
+                }}
+              >
+                Edit content
+              </button>
+            </>
+          )}
+          {!isOriginalPdf && (
+            <button className="btn ghost" onClick={() => setPreview(true)}>
+              Preview
+            </button>
+          )}
           <button className="btn primary" onClick={doSave} disabled={saving}>
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -499,6 +600,11 @@ export function TemplateEditorPage({
             </div>
           </div>
         </div>
+      ) : showOriginal && isOriginalPdf ? (
+        <OriginalPdfPreview
+          path={originalMeta.originalFilePath!}
+          fileName={originalMeta.originalFilename ?? null}
+        />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: '220px minmax(0, 1fr) 250px', gap: 16, alignItems: 'start' }}>
           <LeftPanel onAdd={addFromPanel} onAddTable={addTable} />

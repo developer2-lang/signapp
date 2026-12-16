@@ -1,14 +1,11 @@
 import { supabase } from '../lib/supabaseClient';
 import mammoth from 'mammoth/mammoth.browser';
 import * as pdfjsLib from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
+import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.js?worker';
 
 import type { Template, TemplateKind } from '../types/template';
 import type { TemplateEditorLayout } from '../types/template-editor';
-import { getTypeMaps, type TypeMaps } from './peopleTypes';
 import { detectMergeFields, toErrorMessage } from '../lib/utils';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Storage bucket that holds uploaded template source files (stays PRIVATE). */
 export const TEMPLATE_FILE_BUCKET = 'templates pdf';
@@ -59,6 +56,8 @@ export interface TemplateInput {
   originalFilename?: string | null;
   /** optional original uploaded document MIME/ext */
   originalMimeType?: string | null;
+  /** optional original uploaded document size */
+  fileSize?: number | null;
   /**
    * optional visual layout from the Template Editor. When omitted the existing
    * `editor_layout` column (if any) is left untouched, so the classic text
@@ -67,7 +66,7 @@ export interface TemplateInput {
   layout?: TemplateEditorLayout | null;
 }
 
-function rowToTemplate(row: any, maps: TypeMaps): Template {
+function rowToTemplate(row: any): Template {
   let layout: TemplateEditorLayout | null = null;
   const raw = row.editor_layout;
   if (raw != null) {
@@ -83,40 +82,35 @@ function rowToTemplate(row: any, maps: TypeMaps): Template {
   }
   return {
     id: row.id,
-    name: row.name,
-    kind: (maps.kindById[row.type_id] as TemplateKind) ?? 'employee',
+    name: row.template_name,
+    kind: String(row.template_type ?? '').trim().toLowerCase() === 'vendor' ? 'vendor' : 'employee',
     body: row.body ?? '',
-    letterhead: row.storage_path ?? null,
-    originalFilePath: row.original_file_path ?? null,
-    originalFilename: row.original_filename ?? null,
-    originalMimeType: row.original_mime_type ?? null,
+    letterhead: row.letterhead ?? null,
+    originalFilePath: row.file_path ?? null,
+    originalFilename: row.file_name ?? null,
+    originalMimeType: row.file_extension ?? null,
+    fileSize: row.file_size ?? null,
     layout,
   };
 }
 
 export async function listTemplates(): Promise<Template[]> {
-  console.log('Loading templates from Supabase...');
-
   const { data, error } = await supabase
-    .from('templates')
+    .from('sign_app_templates')
     .select('*')
-    .order('name');
+    .order('template_name');
 
   if (error) {
     console.error('Supabase template error:', error);
     throw error;
   }
 
-  const maps = await getTypeMaps();
-  const result = (data ?? []).map((row: any) => rowToTemplate(row, maps));
-
-  console.log('Templates from Supabase:', result);
-  return result;
+  return (data ?? []).map((row: any) => rowToTemplate(row));
 }
 
 export async function getTemplate(id: string): Promise<Template | null> {
   const { data, error } = await supabase
-    .from('templates')
+    .from('sign_app_templates')
     .select('*')
     .eq('id', id)
     .single();
@@ -128,38 +122,42 @@ export async function getTemplate(id: string): Promise<Template | null> {
 
   if (!data) return null;
 
-  const maps = await getTypeMaps();
-  return rowToTemplate(data, maps);
+  return rowToTemplate(data);
+}
+
+export async function downloadTemplateSource(path: string): Promise<Blob> {
+  const { data, error } = await supabase.storage
+    .from(TEMPLATE_FILE_BUCKET)
+    .download(path);
+
+  if (error) {
+    throw new Error(`Could not load original template file: ${toErrorMessage(error)}`);
+  }
+
+  return data;
 }
 
 export async function saveTemplate(
   id: string | null,
   input: TemplateInput,
 ): Promise<Template> {
-  console.log('Creating/updating template:', input);
-
-  const maps = await getTypeMaps();
-  const type_id = maps.idByKind[input.kind];
-
-  if (!type_id) {
-    const msg = `Unknown template kind: ${input.kind}`;
-    console.error(msg);
-    throw new Error(msg);
-  }
-
   const payload = {
-    name: input.name,
-    type_id,
+    template_name: input.name,
+    template_type: input.kind === 'vendor' ? 'Vendor' : 'Employee',
     body: input.body,
-    storage_path: input.letterhead,
+    letterhead: input.letterhead,
+    merge_fields: detectMergeFields(input.body),
     ...(input.originalFilePath !== undefined
-      ? { original_file_path: input.originalFilePath }
+      ? { file_path: input.originalFilePath }
       : {}),
     ...(input.originalFilename !== undefined
-      ? { original_filename: input.originalFilename }
+      ? { file_name: input.originalFilename }
       : {}),
     ...(input.originalMimeType !== undefined
-      ? { original_mime_type: input.originalMimeType }
+      ? { file_extension: input.originalMimeType }
+      : {}),
+    ...(input.fileSize !== undefined
+      ? { file_size: input.fileSize }
       : {}),
     ...(input.layout !== undefined
       ? { editor_layout: input.layout }
@@ -168,7 +166,7 @@ export async function saveTemplate(
 
   if (id) {
     const { data, error } = await supabase
-      .from('templates')
+      .from('sign_app_templates')
       .update(payload)
       .eq('id', id)
       .select()
@@ -179,11 +177,11 @@ export async function saveTemplate(
       throw error;
     }
 
-    return rowToTemplate(data, maps);
+    return rowToTemplate(data);
   }
 
   const { data, error } = await supabase
-    .from('templates')
+    .from('sign_app_templates')
     .insert(payload)
     .select()
     .single();
@@ -193,29 +191,32 @@ export async function saveTemplate(
     throw error;
   }
 
-  return rowToTemplate(data, maps);
+  return rowToTemplate(data);
 }
 
 export async function deleteTemplate(id: string): Promise<void> {
-  console.log('Deleting template:', id);
-
-  // Fetch the template to get the storage_path before deleting the row.
-  const { data: row } = await supabase
-    .from('templates')
-    .select('storage_path')
+  const { data: row, error: fetchError } = await supabase
+    .from('sign_app_templates')
+    .select('file_path')
     .eq('id', id)
     .single();
 
-  const { error } = await supabase.from('templates').delete().eq('id', id);
+  if (fetchError) throw fetchError;
+
+  const { error } = await supabase.from('sign_app_templates').delete().eq('id', id);
 
   if (error) {
     console.error('Supabase template error:', error);
     throw error;
   }
 
-  // Remove the stored file from Storage (best-effort, don't block on failure).
-  if (row?.storage_path) {
-    await supabase.storage.from(TEMPLATE_FILE_BUCKET).remove([row.storage_path]);
+  if (row?.file_path) {
+    const { error: storageError } = await supabase.storage
+      .from(TEMPLATE_FILE_BUCKET)
+      .remove([row.file_path]);
+    if (storageError) {
+      console.error('Could not remove template source file:', storageError);
+    }
   }
 }
 
@@ -232,34 +233,39 @@ export async function extractTemplateText(file: File): Promise<string> {
   if (ext === 'pdf') {
     const pdf = await pdfjsLib.getDocument({
       data: await file.arrayBuffer(),
+      worker: pdfjsLib.PDFWorker.fromPort({ port: new PdfWorker() }),
     }).promise;
 
-    let text = '';
+    try {
+      let text = '';
 
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const tc = await (await pdf.getPage(i)).getTextContent();
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const tc = await (await pdf.getPage(i)).getTextContent();
 
-      let lastY: number | null = null;
-      let line = '';
-      const lines: string[] = [];
+        let lastY: number | null = null;
+        let line = '';
+        const lines: string[] = [];
 
-      tc.items.forEach((it: any) => {
-        const y = Math.round(it.transform[5]);
+        tc.items.forEach((it: any) => {
+          const y = Math.round(it.transform[5]);
 
-        if (lastY !== null && Math.abs(y - lastY) > 2) {
-          lines.push(line.trimEnd());
-          line = '';
-        }
+          if (lastY !== null && Math.abs(y - lastY) > 2) {
+            lines.push(line.trimEnd());
+            line = '';
+          }
 
-        line += it.str + (it.str.endsWith(' ') ? '' : ' ');
-        lastY = y;
-      });
+          line += it.str + (it.str.endsWith(' ') ? '' : ' ');
+          lastY = y;
+        });
 
-      lines.push(line.trimEnd());
-      text += lines.join('\n') + '\n\n';
+        lines.push(line.trimEnd());
+        text += lines.join('\n') + '\n\n';
+      }
+
+      return text.trim();
+    } finally {
+      await pdf.destroy();
     }
-
-    return text.trim();
   }
 
   if (ext === 'txt' || ext === 'md' || ext === 'html' || ext === 'htm') {
@@ -283,7 +289,7 @@ export interface TemplateUploadResult {
  *
  * Stores the original file bytes in the private "templates pdf" Storage bucket,
  * extracts the body text (when possible) to detect merge fields automatically,
- * and inserts a row into the existing templates table. Creates the template via
+ * and inserts a row into sign_app_templates. Creates the template via
  * the same saveTemplate path used by "+ New template" so the new record is fully
  * consistent with manually-created templates.
  */
@@ -333,10 +339,11 @@ export async function uploadTemplateFile(
       name: trimmedName,
       kind,
       body,
-      letterhead: storagePath,
+      letterhead: null,
       originalFilePath: storagePath,
       originalFilename: file.name,
       originalMimeType: ext,
+      fileSize: file.size,
     });
 
     const mergeFields = detectMergeFields(body);

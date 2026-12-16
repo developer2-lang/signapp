@@ -15,6 +15,8 @@ export interface Template {
   originalFilename?: string | null;
   /** optional original uploaded document MIME type */
   originalMimeType?: string | null;
+  /** optional original uploaded document size in bytes */
+  fileSize?: number | null;
   /** optional visual layout produced by the Template Editor (newer templates) */
   layout?: TemplateEditorLayout | null;
 }
