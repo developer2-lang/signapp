@@ -72,7 +72,10 @@ export function EnvelopeTable({
             <td className="muted">{fmt(x.updatedAt)}</td>
               <td>
                 <span className="hash-chip">
-                  {(x.status === 'sent' || x.status === 'viewed') && !isExpired(x) ? x.token : '—'}
+                  {x.recipients.find((r) => r.status === 'active' || r.status === 'sent' || r.status === 'viewed')
+                    ?.accessCode ||
+                    x.token ||
+                    '—'}
                 </span>
               </td>
             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>

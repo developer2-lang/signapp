@@ -128,6 +128,8 @@ function mapRecipient(r: DbSignerRow | undefined | null, index: number): Envelop
     signedAt: r?.signed_at ?? null,
     declinedAt: r?.declined_at ?? null,
     declineReason: r?.decline_reason ?? null,
+    signingToken: r?.signing_token ?? undefined,
+    accessCode: r?.access_code ?? undefined,
   };
 }
 

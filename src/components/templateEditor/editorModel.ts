@@ -44,14 +44,24 @@ export const PRIMARY_MERGE_FIELDS = ['name', 'address', 'designation', 'company'
 
 export const FONTS = [
   'Arial',
+  'Roboto',
+  'Inter',
+  'Poppins',
   'Times New Roman',
   'Georgia',
-  'Courier New',
+  'Merriweather',
+  'Lora',
+  'Playfair Display',
   'Verdana',
   'Tahoma',
   'Trebuchet MS',
-  'Caveat',
+  'Courier New',
   'Space Grotesk',
+  // Handwriting / script fonts
+  'Caveat',
+  'Dancing Script',
+  'Pacifico',
+  'Great Vibes',
 ];
 
 const clampText = (s: string, n: number): string =>

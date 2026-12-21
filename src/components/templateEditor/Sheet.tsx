@@ -1,6 +1,7 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import type { EditorElement } from '../../types/template-editor';
+import { getElementHtml, htmlToPlainText, sanitizeRichHtml } from '../../lib/richText';
 import { PAGE_H, PAGE_W, defaultSignLabel } from './editorModel';
 import type { PaletteAddKind } from './LeftPanel';
 
@@ -76,7 +77,7 @@ export interface SheetProps {
     patch: { x?: number; y?: number; width?: number; height?: number },
   ) => void;
   onEditStart: (id: string) => void;
-  onEditChange: (id: string, text: string) => void;
+  onEditChange: (id: string, text: string, richHtml?: string) => void;
   onEditEnd: () => void;
   onCellChange: (id: string, r: number, c: number, value: string) => void;
   onImageUpload: (id: string) => void;
@@ -86,6 +87,76 @@ export interface SheetProps {
     x: number,
     y: number,
   ) => void;
+}
+
+function InlineRichEditor({
+  el,
+  onChange,
+  onEnd,
+}: {
+  el: EditorElement;
+  onChange: (text: string, richHtml: string) => void;
+  onEnd: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.innerHTML = getElementHtml(el);
+    node.focus();
+    // Place cursor at end on open.
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    } catch {
+      /* ignore */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [el.id]);
+
+  const emit = (node: HTMLElement) => {
+    const clean = sanitizeRichHtml(node.innerHTML);
+    onChange(htmlToPlainText(clean), clean);
+  };
+
+  return (
+    <div
+      ref={ref}
+      className="te-editarea"
+      style={textStyle(el)}
+      contentEditable
+      suppressContentEditableWarning
+      data-te-richtext="true"
+      onInput={(e) => emit(e.currentTarget)}
+      onBlur={onEnd}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.ctrlKey || e.metaKey) {
+          const k = e.key.toLowerCase();
+          if (k === 'b' || k === 'i' || k === 'u') {
+            e.preventDefault();
+            document.execCommand(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline');
+            emit(e.currentTarget);
+            return;
+          }
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.currentTarget.blur();
+          return;
+        }
+        if (e.key === 'Enter' && el.type !== 'paragraph' && !e.shiftKey) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
 }
 
 export function Sheet({
@@ -249,32 +320,21 @@ export function Sheet({
       case 'paragraph':
         if (editingId === el.id) {
           return (
-            <textarea
-              className="te-editarea"
-              style={textStyle(el)}
-              autoFocus
-              value={el.text ?? ''}
-              onChange={(e) => onEditChange(el.id, e.target.value)}
-              onBlur={onEditEnd}
-              onPointerDown={(e) => e.stopPropagation()}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  (e.currentTarget as HTMLTextAreaElement).blur();
-                  return;
-                }
-                if (e.key === 'Enter' && el.type !== 'paragraph' && !e.shiftKey) {
-                  e.preventDefault();
-                  (e.currentTarget as HTMLTextAreaElement).blur();
-                }
-              }}
+            <InlineRichEditor
+              el={el}
+              onChange={(text, richHtml) => onEditChange(el.id, text, richHtml)}
+              onEnd={onEditEnd}
             />
           );
         }
         return (
-          <div className="te-el-text" style={textStyle(el)}>
-            {(el.text ?? '').length ? el.text : ' '}
-          </div>
+          <div
+            className="te-el-text"
+            style={textStyle(el)}
+            dangerouslySetInnerHTML={{
+              __html: (el.richHtml || el.text || '').length ? getElementHtml(el) : '&nbsp;',
+            }}
+          />
         );
       case 'merge':
         return (
@@ -395,6 +455,12 @@ export function Sheet({
       <div className="te-margin" aria-hidden />
       {elements.map((el) => {
         const selected = !preview && selectedId === el.id;
+        const isPageBg =
+          el.type === 'image' &&
+          el.x === 0 &&
+          el.y === 0 &&
+          el.width >= PAGE_W - 2 &&
+          el.height >= PAGE_H - 120;
         return (
           <div
             key={el.id}
@@ -405,6 +471,7 @@ export function Sheet({
               width: el.width,
               height: el.height,
               cursor: selected ? 'move' : 'default',
+              zIndex: isPageBg ? 0 : selected ? 20 : 2,
             }}
             onPointerDown={(e) => startMove(e, el)}
             onPointerMove={onMoveMove}

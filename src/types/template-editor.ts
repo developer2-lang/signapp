@@ -32,6 +32,8 @@ export interface EditorElement {
   height: number;
   /** text/heading/paragraph content (also paragraph may carry merge tokens) */
   text?: string;
+  /** optional sanitized inline rich HTML (bold/italic/underline/color on specific words) */
+  richHtml?: string;
   /** merge element: bare field name, e.g. "name" (rendered as {{name}}) */
   mergeField?: string;
   fontSize?: number;

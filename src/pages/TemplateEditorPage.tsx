@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { LeftPanel, type PaletteAddKind } from '../components/templateEditor/LeftPanel';
 import { Sheet } from '../components/templateEditor/Sheet';
 import { PropertiesPanel } from '../components/templateEditor/PropertiesPanel';
+import { FormatToolbar } from '../components/templateEditor/FormatToolbar';
 import {
   PAGE_H,
   PAGE_W,
@@ -17,12 +18,18 @@ import {
   listTemplates,
   saveTemplate,
 } from '../services/templates';
+import { extractEditableElementsFromPdf } from '../lib/pdfPages';
 import type { Template, TemplateKind } from '../types/template';
 import type { EditorElement, TemplateEditorLayout } from '../types/template-editor';
 import '../styles/template-editor.css';
 
 const MIN_ZOOM = 0.4;
 const MAX_ZOOM = 1.6;
+const MAX_HISTORY = 60;
+
+function snapshotElements(list: EditorElement[]): EditorElement[] {
+  return list.map(cloneElement);
+}
 
 function readImageSize(src: string): Promise<{ w: number; h: number }> {
   return new Promise((res, rej) => {
@@ -122,8 +129,80 @@ export function TemplateEditorPage({
   const [preview, setPreview] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [importingPdf, setImportingPdf] = useState(false);
+  const [past, setPast] = useState<EditorElement[][]>([]);
+  const [future, setFuture] = useState<EditorElement[][]>([]);
+  const elementsRef = useRef<EditorElement[]>([]);
+  const lastPushRef = useRef<{ kind: string; at: number }>({ kind: '', at: 0 });
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pendingImageId = useRef<string | null>(null);
+
+  useEffect(() => {
+    elementsRef.current = elements;
+  }, [elements]);
+
+  const clearHistory = useCallback(() => {
+    setPast([]);
+    setFuture([]);
+    lastPushRef.current = { kind: '', at: 0 };
+  }, []);
+
+  const commitElements = useCallback(
+    (
+      updater: EditorElement[] | ((prev: EditorElement[]) => EditorElement[]),
+      coalesceKey?: string,
+    ) => {
+      const prev = elementsRef.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      const nowMs = Date.now();
+      const shouldCoalesce =
+        Boolean(coalesceKey) &&
+        lastPushRef.current.kind === coalesceKey &&
+        nowMs - lastPushRef.current.at < 450;
+
+      if (!shouldCoalesce) {
+        setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), snapshotElements(prev)]);
+        setFuture([]);
+      }
+      lastPushRef.current = { kind: coalesceKey ?? '', at: nowMs };
+      elementsRef.current = next;
+      setElements(next);
+      setDirty(true);
+    },
+    [],
+  );
+
+  const undo = useCallback(() => {
+    setPast((prevPast) => {
+      if (prevPast.length === 0) return prevPast;
+      const target = prevPast[prevPast.length - 1];
+      const currentSnap = snapshotElements(elementsRef.current);
+      setFuture((prevFuture) => [currentSnap, ...prevFuture.slice(0, MAX_HISTORY - 1)]);
+      elementsRef.current = target;
+      setElements(target);
+      setSelectedId(null);
+      setEditingId(null);
+      setDirty(true);
+      lastPushRef.current = { kind: '', at: 0 };
+      return prevPast.slice(0, -1);
+    });
+  }, []);
+
+  const redo = useCallback(() => {
+    setFuture((prevFuture) => {
+      if (prevFuture.length === 0) return prevFuture;
+      const target = prevFuture[0];
+      const currentSnap = snapshotElements(elementsRef.current);
+      setPast((prevPast) => [...prevPast.slice(-(MAX_HISTORY - 1)), currentSnap]);
+      elementsRef.current = target;
+      setElements(target);
+      setSelectedId(null);
+      setEditingId(null);
+      setDirty(true);
+      lastPushRef.current = { kind: '', at: 0 };
+      return prevFuture.slice(1);
+    });
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -151,6 +230,7 @@ export function TemplateEditorPage({
     setName('');
     setKind('employee');
     setElements([]);
+    clearHistory();
     setLayoutId(null);
     setLetterhead(null);
     setShowOriginal(false);
@@ -171,9 +251,44 @@ export function TemplateEditorPage({
       originalFilename: t.originalFilename,
       originalMimeType: t.originalMimeType,
     });
-    setShowOriginal(t.originalMimeType?.toLowerCase() === 'pdf' && !!t.originalFilePath);
-    if (t.layout && Array.isArray(t.layout.elements)) {
+    setShowOriginal(false);
+    setSelectedId(null);
+    setEditingId(null);
+    setDirty(false);
+    setPreview(false);
+    clearHistory();
+
+    if (t.layout && Array.isArray(t.layout.elements) && t.layout.elements.length > 0) {
       setElements(t.layout.elements.map(cloneElement));
+      setImportingPdf(false);
+    } else if (t.originalMimeType?.toLowerCase() === 'pdf' && t.originalFilePath) {
+      // Automatically convert the uploaded PDF into the exact visual page
+      // (logo, yellow bar, header, footer graphics) + editable positioned text.
+      setElements([]);
+      setImportingPdf(true);
+      extractEditableElementsFromPdf(t.originalFilePath, PAGE_W, PAGE_H)
+        .then((extracted) => {
+          setElements(extracted);
+        })
+        .catch((err) => {
+          console.error('Failed to build editable PDF layout:', err);
+          if (t.body.trim()) {
+            const lines = t.body.split('\n').length;
+            const seed = createElement('paragraph', 56, 56);
+            setElements([
+              {
+                ...seed,
+                text: t.body.trim(),
+                width: 540,
+                height: Math.max(90, lines * 22 + 40),
+              },
+            ]);
+          }
+          pushToast('Loaded plain text — could not extract PDF layout');
+        })
+        .finally(() => {
+          setImportingPdf(false);
+        });
     } else if (t.body.trim()) {
       const lines = t.body.split('\n').length;
       const seed = createElement('paragraph', 56, 56);
@@ -185,13 +300,11 @@ export function TemplateEditorPage({
           height: Math.max(90, lines * 22 + 40),
         },
       ]);
+      setImportingPdf(false);
     } else {
       setElements([]);
+      setImportingPdf(false);
     }
-    setSelectedId(null);
-    setEditingId(null);
-    setDirty(false);
-    setPreview(false);
   };
 
   const loadTemplate = (id: string) => {
@@ -213,10 +326,9 @@ export function TemplateEditorPage({
     y: number,
   ) => {
     const el = createElement(kind === 'merge' ? 'merge' : kind, x, y, mergeField);
-    setElements((prev) => [...prev, el]);
+    commitElements((prev) => [...prev, el]);
     setSelectedId(el.id);
     setEditingId(null);
-    markDirty();
   };
 
   const addFromPanel = (kind: PaletteAddKind, mergeField?: string) => {
@@ -243,10 +355,9 @@ export function TemplateEditorPage({
       rows,
       cols,
     );
-    setElements((prev) => [...prev, el]);
+    commitElements((prev) => [...prev, el]);
     setSelectedId(el.id);
     setEditingId(null);
-    markDirty();
   };
 
   const dropAdd = (
@@ -270,13 +381,12 @@ export function TemplateEditorPage({
       if (targetId) {
         const existing = elements.find((e) => e.id === targetId);
         if (existing) {
-          setElements((prev) =>
+          commitElements((prev) =>
             prev.map((e) =>
               e.id === targetId ? { ...e, src } : e,
             ),
           );
           setSelectedId(targetId);
-          markDirty();
         }
         return;
       }
@@ -288,9 +398,8 @@ export function TemplateEditorPage({
       el.src = src;
       el.width = w;
       el.height = h;
-      setElements((prev) => [...prev, el]);
+      commitElements((prev) => [...prev, el]);
       setSelectedId(el.id);
-      markDirty();
       pushToast('Image added');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Could not read image');
@@ -300,35 +409,31 @@ export function TemplateEditorPage({
     }
   };
 
-  const updateElement = (id: string, patch: Partial<EditorElement>) => {
-    console.log('[DEBUG updateElement] before, id:', id, 'patch:', patch);
-    setElements((prev) => {
-      const next = prev.map((e) => (e.id === id ? { ...e, ...patch } : e));
-      const patched = next.find((e) => e.id === id);
-      console.log('[DEBUG updateElement] element after patch:', { id: patched?.id, type: patched?.type, content: patched?.content });
-      return next;
-    });
-    markDirty();
+  const updateElement = (id: string, patch: Partial<EditorElement>, coalesceKey?: string) => {
+    commitElements(
+      (prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      coalesceKey ?? `prop:${id}:${Object.keys(patch).sort().join(',')}`,
+    );
   };
 
   const onCellChange = (id: string, r: number, c: number, value: string) => {
-    setElements((prev) =>
-      prev.map((e) => {
-        if (e.id !== id || !e.cells) return e;
-        const cells = e.cells.map((row) => [...row]);
-        if (!cells[r]) cells[r] = [];
-        cells[r][c] = value;
-        return { ...e, cells };
-      }),
+    commitElements(
+      (prev) =>
+        prev.map((e) => {
+          if (e.id !== id || !e.cells) return e;
+          const cells = e.cells.map((row) => [...row]);
+          if (!cells[r]) cells[r] = [];
+          cells[r][c] = value;
+          return { ...e, cells };
+        }),
+      `cell:${id}:${r}:${c}`,
     );
-    markDirty();
   };
 
   const deleteElement = (id: string) => {
-    setElements((prev) => prev.filter((e) => e.id !== id));
+    commitElements((prev) => prev.filter((e) => e.id !== id));
     if (selectedId === id) setSelectedId(null);
     if (editingId === id) setEditingId(null);
-    markDirty();
   };
 
   const startEditing = (id: string) => {
@@ -416,6 +521,17 @@ export function TemplateEditorPage({
       ) {
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+        return;
+      }
       if (e.key === 'Escape') {
         if (editingId) {
           setEditingId(null);
@@ -441,18 +557,19 @@ export function TemplateEditorPage({
         const step = e.shiftKey ? 10 : 1;
         const el = elements.find((x) => x.id === selectedId);
         if (el) {
-          setElements((prev) =>
-            prev.map((x) =>
-              x.id === selectedId
-                ? {
-                    ...x,
-                    x: Math.max(0, Math.min(PAGE_W - x.width, x.x + dx * step)),
-                    y: Math.max(0, Math.min(PAGE_H - x.height, x.y + dy * step)),
-                  }
-                : x,
-            ),
+          commitElements(
+            (prev) =>
+              prev.map((x) =>
+                x.id === selectedId
+                  ? {
+                      ...x,
+                      x: Math.max(0, Math.min(PAGE_W - x.width, x.x + dx * step)),
+                      y: Math.max(0, Math.min(PAGE_H - x.height, x.y + dy * step)),
+                    }
+                  : x,
+              ),
+            `nudge:${selectedId}`,
           );
-          markDirty();
         }
         return;
       }
@@ -610,30 +727,22 @@ export function TemplateEditorPage({
           <LeftPanel onAdd={addFromPanel} onAddTable={addTable} />
 
           <div className="card te-stage">
-            <div className="te-stage-bar">
-              <span className="muted">
-                {elements.length} element{elements.length === 1 ? '' : 's'}
-              </span>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <button
-                  className="btn ghost sm"
-                  onClick={() => setZoom((z) => Math.max(MIN_ZOOM, +(z - 0.1).toFixed(2)))}
-                  title="Zoom out"
-                >
-                  −
-                </button>
-                <span className="mono" style={{ width: 44, textAlign: 'center' }}>
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  className="btn ghost sm"
-                  onClick={() => setZoom((z) => Math.min(MAX_ZOOM, +(z + 0.1).toFixed(2)))}
-                  title="Zoom in"
-                >
-                  ＋
-                </button>
+            <FormatToolbar
+              selected={selected}
+              canUndo={past.length > 0}
+              canRedo={future.length > 0}
+              zoom={zoom}
+              onUndo={undo}
+              onRedo={redo}
+              onZoomOut={() => setZoom((z) => Math.max(MIN_ZOOM, +(z - 0.1).toFixed(2)))}
+              onZoomIn={() => setZoom((z) => Math.min(MAX_ZOOM, +(z + 0.1).toFixed(2)))}
+              onUpdate={updateElement}
+            />
+            {importingPdf && (
+              <div className="muted" style={{ padding: '4px 10px 8px' }}>
+                Loading PDF layout &amp; editable text…
               </div>
-            </div>
+            )}
             <div className="te-scroll">
               <div
                 style={{
@@ -653,7 +762,9 @@ export function TemplateEditorPage({
                   onMove={(id, x, y) => updateElement(id, { x, y })}
                   onResize={(id, p) => updateElement(id, p)}
                   onEditStart={startEditing}
-                  onEditChange={(id, text) => updateElement(id, { text })}
+                  onEditChange={(id, text, richHtml) =>
+                    updateElement(id, { text, richHtml }, `edit:${id}`)
+                  }
                   onEditEnd={() => setEditingId(null)}
                   onCellChange={onCellChange}
                   onImageUpload={(id) => {
