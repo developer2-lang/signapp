@@ -250,7 +250,7 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
       });
 
       // Upload any envelope attachments ONLY after the envelope exists.
-      // If upload fails, throw so the envelope is NOT sent.
+      // If upload fails, stop so the envelope is NOT sent without them.
       if (attachments.length > 0) {
         try {
           await uploadAttachments(attachments, env.id);
@@ -266,24 +266,44 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
         }
       }
 
+      let finalEnv = env;
       if (send) {
-        const res = await sendEnvelopeEmail(env.id);
-        if (!res.ok) {
+        const recipientsToNotify =
+          env.signingMode === 'simultaneous'
+            ? env.recipients
+            : [env.recipients.find((r) => r.status === 'active') ?? env.recipients[0]].filter(Boolean);
+
+        const failed: string[] = [];
+        let skippedTotal = 0;
+        for (const r of recipientsToNotify) {
+          const res = await sendEnvelopeEmail(
+            env.id,
+            env.signingMode === 'simultaneous' ? r.id : undefined,
+          );
+          if (!res.ok) {
+            failed.push(`${r.email}: ${res.error || 'Email failed'}`);
+          } else {
+            skippedTotal += res.attachmentFailures ?? 0;
+          }
+        }
+
+        if (failed.length > 0) {
           setEmailError(
-            res.error || 'Envelope saved as draft but the email could not be sent.',
+            `Envelope saved as draft, but the email could not be sent (${failed.join('; ')}).`,
           );
           pushToast('Saved as draft — email failed');
-        } else if (res.attachmentFailures && res.attachmentFailures > 0) {
-          pushToast(
-            `Envelope sent ✓ · ${res.attachmentFailures} attachment(s) were skipped`,
-          );
         } else {
-          pushToast('Envelope sent ✓');
+          finalEnv = { ...env, status: 'sent', emailSent: true };
+          if (skippedTotal > 0) {
+            pushToast(`Envelope sent ✓ · ${skippedTotal} attachment(s) were skipped`);
+          } else {
+            pushToast('Envelope sent ✓');
+          }
         }
       } else {
         pushToast('Draft saved');
       }
-      setSent(env);
+      setSent(finalEnv);
     } catch (e) {
       pushToast(e instanceof Error ? e.message : 'Could not create envelope');
     } finally {

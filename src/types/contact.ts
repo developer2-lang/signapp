@@ -1,4 +1,4 @@
-export type PersonType = 'employee' | 'vendor';
+export type PersonType = 'employee' | 'client' | 'other' | 'vendor';
 
 /**
  * A contact / person (employee or vendor) that can be selected as a signer.

@@ -72,12 +72,14 @@ export async function uploadSignatureImage(
 
   // 2. Persist metadata. If this fails, remove the orphaned file from Storage so
   //    we never leave a stray object with no matching database record.
-  const { error: dbError } = await supabase.rpc('save_signature_metadata', {
-    p_envelope_id: envelopeId,
-    p_signature_path: path,
-    p_signature_type: 'uploaded',
-    p_signer_id: userId ?? null,
-  });
+  const { error: dbError } = await supabase
+    .schema('signapp')
+    .rpc('save_signature_metadata', {
+      p_envelope_id: envelopeId,
+      p_signature_path: path,
+      p_signature_type: 'uploaded',
+      p_signer_id: userId ?? null,
+    });
 
   if (dbError) {
     // Roll back the Storage object we just created before re-throwing.

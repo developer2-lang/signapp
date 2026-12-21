@@ -2,9 +2,17 @@ import { supabase } from '../lib/supabaseClient';
 import type { Envelope, RecipientRole } from '../types/envelope';
 import type { Signature } from '../types/signature';
 import { dbRowToEnvelope } from './envelopes';
-import { sendEnvelopeEmail, getActiveRecipient, sendCompletionEmails } from './email';
+import {
+  sendEnvelopeEmail,
+  getActiveRecipient,
+  sendCompletionEmails,
+} from './email';
 import { getPDFBytes } from '../lib/pdf';
 import { toErrorMessage } from '../lib/utils';
+
+function signappDb() {
+  return supabase.schema('signapp');
+}
 
 export interface SignerMeta {
   id: string;
@@ -48,7 +56,7 @@ function friendly(err: unknown, fallback: string): Error {
 }
 
 export async function getEnvelopeMeta(token: string): Promise<SignerMeta | null> {
-  const { data, error } = await supabase.rpc('get_envelope_meta', { p_token: token });
+  const { data, error } = await signappDb().rpc('get_envelope_meta', { p_token: token });
   if (error) throw friendly(error, 'Could not load envelope');
   if (!data) return null;
   const d = data as Record<string, unknown>;
@@ -68,7 +76,7 @@ export async function getEnvelopeMeta(token: string): Promise<SignerMeta | null>
 }
 
 export async function unlockEnvelope(token: string, code: string): Promise<Envelope> {
-  const { data, error } = await supabase.rpc('unlock_envelope', {
+  const { data, error } = await signappDb().rpc('unlock_envelope', {
     p_token: token,
     p_access_code: code,
   });
@@ -82,7 +90,7 @@ export async function signEnvelope(
   code: string,
   signature: Signature,
 ): Promise<Envelope> {
-  const { data, error } = await supabase.rpc('sign_envelope', {
+  const { data, error } = await signappDb().rpc('sign_envelope', {
     p_token: token,
     p_access_code: code,
     p_signature: signature as unknown as Record<string, unknown>,
@@ -97,7 +105,7 @@ export async function declineEnvelope(
   code: string,
   reason: string,
 ): Promise<Envelope> {
-  const { data, error } = await supabase.rpc('decline_envelope', {
+  const { data, error } = await signappDb().rpc('decline_envelope', {
     p_token: token,
     p_access_code: code,
     p_reason: reason,
@@ -143,7 +151,7 @@ export async function notifyNextRecipient(env: Envelope): Promise<boolean> {
  * false if it was already claimed (duplicate attempt / retry / refresh).
  */
 async function claimCompletionEmail(envelopeId: string): Promise<boolean> {
-  const { data, error } = await supabase.rpc('claim_completion_email', {
+  const { data, error } = await signappDb().rpc('claim_completion_email', {
     p_id: envelopeId,
   });
   if (error) {

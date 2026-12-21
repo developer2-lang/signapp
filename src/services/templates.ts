@@ -11,22 +11,78 @@ import { detectMergeFields, toErrorMessage } from '../lib/utils';
 export const TEMPLATE_FILE_BUCKET = 'templates pdf';
 
 /** Allowed document-template upload extensions. */
-const ALLOWED_EXTS = ['docx', 'doc', 'pdf', 'html', 'htm'];
+const ALLOWED_EXTS = ['docx', 'doc', 'pdf', 'txt', 'md', 'html', 'htm'];
 
 /** Maximum accepted template file size (10 MB). */
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 /** Validate a template file extension/size before upload. Throws on failure. */
-function validateTemplateFile(file: File): void {
+export function validateTemplateFile(file: File): void {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
   if (!ALLOWED_EXTS.includes(ext)) {
     throw new Error(
-      `Unsupported file type ".${ext}". Please upload a .docx, .doc, .pdf, .html or .htm file.`,
+      `Unsupported file type ".${ext}". Please upload a .docx, .doc, .pdf, .txt, .md, .html or .htm file.`,
     );
   }
   if (file.size > MAX_FILE_SIZE) {
     throw new Error('Template file must be 10 MB or smaller.');
   }
+}
+
+function getMimeType(file: File, ext: string): string {
+  if (file.type) return file.type;
+  switch (ext) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'txt':
+    case 'md':
+      return 'text/plain';
+    case 'html':
+    case 'htm':
+      return 'text/html';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'doc':
+      return 'application/msword';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+interface UploadedTemplateFile {
+  storagePath: string;
+  fileName: string;
+  ext: string;
+  fileSize: number;
+}
+
+/** Upload a template source file into the private "templates pdf" bucket. */
+async function uploadFileToTemplateBucket(file: File): Promise<UploadedTemplateFile> {
+  validateTemplateFile(file);
+
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const unique = generateUniqueId();
+  const safeName = sanitizeFileName(file.name);
+  // Path: {unique}/{safeName} — id-scoped folder with original filename.
+  const storagePath = `${unique}/${safeName}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(TEMPLATE_FILE_BUCKET)
+    .upload(storagePath, file, {
+      contentType: getMimeType(file, ext),
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(`Upload failed: ${toErrorMessage(uploadError)}`);
+  }
+
+  return {
+    storagePath,
+    fileName: file.name,
+    ext,
+    fileSize: file.size,
+  };
 }
 
 /** Sanitize the uploaded template filename (keep extension). */
@@ -194,6 +250,57 @@ export async function saveTemplate(
   return rowToTemplate(data);
 }
 
+/**
+ * Save a template record and, when a source file is provided, upload that file
+ * to the "templates pdf" Storage bucket and store its metadata on the template
+ * row. Rolls back the newly uploaded Storage object if the DB write fails.
+ */
+export async function saveTemplateWithFile(
+  id: string | null,
+  input: TemplateInput,
+  file: File | null | undefined,
+): Promise<Template> {
+  if (!file) {
+    return saveTemplate(id, input);
+  }
+
+  let oldFilePath: string | null = null;
+  if (id) {
+    const { data: existing } = await supabase
+      .from('sign_app_templates')
+      .select('file_path')
+      .eq('id', id)
+      .maybeSingle();
+    oldFilePath = existing?.file_path ?? null;
+  }
+
+  const uploaded = await uploadFileToTemplateBucket(file);
+
+  try {
+    const saved = await saveTemplate(id, {
+      ...input,
+      originalFilePath: uploaded.storagePath,
+      originalFilename: uploaded.fileName,
+      originalMimeType: uploaded.ext,
+      fileSize: uploaded.fileSize,
+    });
+
+    if (oldFilePath && oldFilePath !== uploaded.storagePath) {
+      const { error: removeError } = await supabase.storage
+        .from(TEMPLATE_FILE_BUCKET)
+        .remove([oldFilePath]);
+      if (removeError) {
+        console.error('Could not remove previous template source file:', removeError);
+      }
+    }
+
+    return saved;
+  } catch (err) {
+    await supabase.storage.from(TEMPLATE_FILE_BUCKET).remove([uploaded.storagePath]);
+    throw err;
+  }
+}
+
 export async function deleteTemplate(id: string): Promise<void> {
   const { data: row, error: fetchError } = await supabase
     .from('sign_app_templates')
@@ -318,39 +425,20 @@ export async function uploadTemplateFile(
     }
   }
 
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  const unique = generateUniqueId();
-  const safeName = sanitizeFileName(file.name);
-  // Path: {unique}/{safeName} — id-scoped folder with original filename.
-  const storagePath = `${unique}/${safeName}`;
-
-  // 1. Upload the original file to Storage FIRST.
-  const { error: uploadError } = await supabase.storage
-    .from(TEMPLATE_FILE_BUCKET)
-    .upload(storagePath, file, { contentType: file.type || 'application/octet-stream', upsert: false });
-
-  if (uploadError) {
-    throw new Error(`Upload failed: ${toErrorMessage(uploadError)}`);
-  }
-
-  // 2. Persist the template row. Roll back the Storage object on failure.
-  try {
-    const template = await saveTemplate(null, {
+  // 1. Upload the original file to Storage and persist the template row
+  // (rolls back the Storage object if the DB insert fails).
+  const template = await saveTemplateWithFile(
+    null,
+    {
       name: trimmedName,
       kind,
       body,
       letterhead: null,
-      originalFilePath: storagePath,
-      originalFilename: file.name,
-      originalMimeType: ext,
-      fileSize: file.size,
-    });
+    },
+    file,
+  );
 
-    const mergeFields = detectMergeFields(body);
+  const mergeFields = detectMergeFields(body);
 
-    return { template, mergeFields };
-  } catch (err) {
-    await supabase.storage.from(TEMPLATE_FILE_BUCKET).remove([storagePath]);
-    throw err;
-  }
+  return { template, mergeFields };
 }

@@ -8,6 +8,46 @@ export interface SendEmailResult {
   skippedAttachments?: string[];
 }
 
+export interface DirectEnvelopeEmailInput {
+  to: string;
+  name: string;
+  role: 'signer' | 'countersigner';
+  documentName: string;
+  signingUrl: string;
+  accessCode: string;
+  senderName?: string;
+}
+
+/**
+ * Send a real signing email directly via the `sign-app-send-envelope-email`
+ * Edge Function without requiring envelope DB tables (for flow testing).
+ */
+export async function sendDirectEnvelopeEmail(
+  input: DirectEnvelopeEmailInput,
+): Promise<SendEmailResult> {
+  const { data, error } = await supabase.functions.invoke('sign-app-send-envelope-email', {
+    body: { directSend: true, ...input },
+  });
+  if (error) {
+    let detail = error.message || 'Email could not be sent';
+    try {
+      const ctx = (error as { context?: Response }).context;
+      if (ctx && typeof ctx.json === 'function') {
+        const json = (await ctx.json()) as { error?: string };
+        if (json?.error) detail = json.error;
+      }
+    } catch {
+      /* ignore non-JSON body */
+    }
+    return { ok: false, error: detail };
+  }
+  const d = (data ?? {}) as { ok?: boolean; error?: string };
+  if (d.ok === false) {
+    return { ok: false, error: d.error || 'Email could not be sent' };
+  }
+  return { ok: true };
+}
+
 /**
  * Invoke the server-side Edge Function that sends a recipient email.
  * The frontend never sees SMTP credentials — they live only inside the
@@ -23,9 +63,19 @@ export async function sendEnvelopeEmail(
   recipientId?: string,
 ): Promise<SendEmailResult> {
   const body = recipientId ? { envelopeId, recipientId } : { envelopeId };
-  const { data, error } = await supabase.functions.invoke('send-envelope-email', { body });
+  const { data, error } = await supabase.functions.invoke('sign-app-send-envelope-email', { body });
   if (error) {
-    return { ok: false, error: error.message || 'Email could not be sent' };
+    let detail = error.message || 'Email could not be sent';
+    try {
+      const ctx = (error as { context?: Response }).context;
+      if (ctx && typeof ctx.json === 'function') {
+        const json = (await ctx.json()) as { error?: string };
+        if (json?.error) detail = json.error;
+      }
+    } catch {
+      /* ignore non-JSON body */
+    }
+    return { ok: false, error: detail };
   }
   const d = (data ?? {}) as {
     ok?: boolean;
@@ -59,7 +109,7 @@ export interface ActiveRecipient {
 export async function getActiveRecipient(
   envelopeId: string,
 ): Promise<ActiveRecipient | null> {
-  const { data, error } = await supabase.rpc('active_recipient', {
+  const { data, error } = await supabase.schema('signapp').rpc('active_recipient', {
     p_id: envelopeId,
   });
   if (error) {
@@ -86,7 +136,7 @@ export async function sendCompletionEmails(
     documentName,
     signedPdf: signedPdfBase64,
   };
-  const { data, error } = await supabase.functions.invoke('send-envelope-email', { body });
+  const { data, error } = await supabase.functions.invoke('sign-app-send-envelope-email', { body });
   if (error) {
     return { ok: false, error: error.message || 'Completion email could not be sent' };
   }

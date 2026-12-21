@@ -36,16 +36,28 @@ export function ContactTable({
             </td>
             <td>{p.email}</td>
             <td>
-              <span className={`pill ${p.type === 'vendor' ? 'sent' : 'completed'}`}>{p.type}</span>
+              <span
+                className={`pill ${
+                  p.type === 'employee'
+                    ? 'completed'
+                    : p.type === 'client' || p.type === 'vendor'
+                      ? 'sent'
+                      : 'draft'
+                }`}
+              >
+                {p.type}
+              </span>
             </td>
             <td>{p.designation || '—'}</td>
             <td style={{ textAlign: 'right' }}>
-              <button className="btn ghost sm" onClick={() => onEdit(p.id)}>
-                Edit
-              </button>
-              <button className="btn danger sm" onClick={() => onDelete(p.id)}>
-                Delete
-              </button>
+              <div style={{ display: 'inline-flex', gap: 6 }}>
+                <button className="btn ghost sm" onClick={() => onEdit(p.id)}>
+                  Edit
+                </button>
+                <button className="btn danger sm" onClick={() => onDelete(p.id)}>
+                  Delete
+                </button>
+              </div>
             </td>
           </tr>
         ))}

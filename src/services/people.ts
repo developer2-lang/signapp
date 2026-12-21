@@ -1,5 +1,4 @@
 import { supabase } from '../lib/supabaseClient';
-import { getTypeMaps, type TypeMaps } from './peopleTypes';
 import type { Contact, PersonType } from '../types/contact';
 
 export interface PersonInput {
@@ -10,42 +9,57 @@ export interface PersonInput {
   address: string;
 }
 
-function rowToContact(row: any, maps: TypeMaps): Contact {
+const PEOPLE_SCHEMA = 'signapp';
+const PEOPLE_TABLE = 'signapp_people';
+
+function peopleTable() {
+  return supabase.schema(PEOPLE_SCHEMA).from(PEOPLE_TABLE);
+}
+
+/** Map DB `person_type` text -> app `PersonType`. */
+function fromDbPersonType(raw: unknown): PersonType {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'client') return 'client';
+  if (val === 'other') return 'other';
+  if (val === 'vendor') return 'vendor';
+  return 'employee';
+}
+
+/** Map app `PersonType` -> DB `person_type` matching signapp_people_type_check. */
+function toDbPersonType(type: PersonType): 'Employee' | 'Client' | 'Other' {
+  if (type === 'client') return 'Client';
+  if (type === 'other' || type === 'vendor') return 'Other';
+  return 'Employee';
+}
+
+function rowToContact(row: any): Contact {
   return {
-    id: row.id,
-    name: row.full_name,
-    email: row.email,
-    type: (maps.kindById[row.type_id] as PersonType) ?? 'employee',
+    id: String(row.id),
+    name: row.full_name ?? '',
+    email: row.email ?? '',
+    type: fromDbPersonType(row.person_type),
     designation: row.designation_entity ?? '',
     address: row.address ?? '',
   };
 }
 
 export async function listPeople(): Promise<Contact[]> {
-  console.log('Loading people from Supabase...');
-
-  const { data, error } = await supabase
-    .from('people')
+  const { data, error } = await peopleTable()
     .select('*')
-    .order('full_name');
+    .order('full_name', { ascending: true });
 
   if (error) {
-    console.error('Supabase people error:', error);
+    console.error('Supabase signapp_people error:', error);
     throw error;
   }
 
-  const maps = await getTypeMaps();
-  const result = (data ?? []).map((row: any) => rowToContact(row, maps));
-
-  console.log('People from Supabase:', result);
-  return result;
+  return (data ?? []).map((row: any) => rowToContact(row));
 }
 
 export async function getPerson(id: string): Promise<Contact | null> {
-  const { data, error } = await supabase
-    .from('people')
+  const { data, error } = await peopleTable()
     .select('*')
-    .eq('id', id)
+    .eq('id', Number(id))
     .single();
 
   if (error) {
@@ -55,38 +69,25 @@ export async function getPerson(id: string): Promise<Contact | null> {
 
   if (!data) return null;
 
-  const maps = await getTypeMaps();
-  return rowToContact(data, maps);
+  return rowToContact(data);
 }
 
 export async function savePerson(
   id: string | null,
   input: PersonInput,
 ): Promise<Contact> {
-  console.log('Saving person:', input);
-
-  const maps = await getTypeMaps();
-  const type_id = maps.idByKind[input.type];
-
-  if (!type_id) {
-    const msg = `Unknown person type: ${input.type}`;
-    console.error(msg);
-    throw new Error(msg);
-  }
-
   const payload = {
     full_name: input.name,
     email: input.email,
-    type_id,
-    designation_entity: input.designation,
-    address: input.address,
+    person_type: toDbPersonType(input.type),
+    designation_entity: input.designation || null,
+    address: input.address || null,
   };
 
   if (id) {
-    const { data, error } = await supabase
-      .from('people')
-      .update(payload)
-      .eq('id', id)
+    const { data, error } = await peopleTable()
+      .update({ ...payload, updated_at: new Date().toISOString() })
+      .eq('id', Number(id))
       .select()
       .single();
 
@@ -95,11 +96,10 @@ export async function savePerson(
       throw error;
     }
 
-    return rowToContact(data, maps);
+    return rowToContact(data);
   }
 
-  const { data, error } = await supabase
-    .from('people')
+  const { data, error } = await peopleTable()
     .insert(payload)
     .select()
     .single();
@@ -109,13 +109,11 @@ export async function savePerson(
     throw error;
   }
 
-  return rowToContact(data, maps);
+  return rowToContact(data);
 }
 
 export async function deletePerson(id: string): Promise<void> {
-  console.log('Deleting person:', id);
-
-  const { error } = await supabase.from('people').delete().eq('id', id);
+  const { error } = await peopleTable().delete().eq('id', Number(id));
 
   if (error) {
     console.error('Supabase delete person error:', error);

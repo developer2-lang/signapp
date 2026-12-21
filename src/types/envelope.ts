@@ -47,6 +47,9 @@ export interface EnvelopeRecipient {
   signedAt: string | null;
   declinedAt: string | null;
   declineReason: string | null;
+  /** Optional local-mode signing token & access code (used before DB tables exist). */
+  signingToken?: string;
+  accessCode?: string;
 }
 
 export interface EnvelopeAttachment {

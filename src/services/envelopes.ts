@@ -229,6 +229,10 @@ export function dbRowToEnvelope(row: DbEnvelopeRow): Envelope {
   };
 }
 
+function signappDb() {
+  return supabase.schema('signapp');
+}
+
 export async function createEnvelope(input: CreateEnvelopeInput): Promise<Envelope> {
   const { template, recipients, signingMode, fields } = input;
   if (!template) throw new Error('Template not selected');
@@ -251,7 +255,7 @@ export async function createEnvelope(input: CreateEnvelopeInput): Promise<Envelo
       order: r.order,
     }));
 
-  const { data, error } = await supabase.rpc('create_envelope', {
+  const { data, error } = await signappDb().rpc('create_envelope', {
     p_template_id: template.id,
     p_subject: input.subject?.trim() || template.name,
     p_body: body,
@@ -270,35 +274,31 @@ export async function createEnvelope(input: CreateEnvelopeInput): Promise<Envelo
 }
 
 export async function listEnvelopes(): Promise<Envelope[]> {
-  const { data, error } = await supabase.rpc('list_envelopes');
+  const { data, error } = await signappDb().rpc('list_envelopes');
   if (error) throw new Error(error.message || 'Could not load envelopes');
   return ((data as DbEnvelopeRow[]) ?? []).map(dbRowToEnvelope);
 }
 
 export async function getEnvelope(id: string): Promise<Envelope | null> {
-  const { data, error } = await supabase.rpc('get_envelope_admin', { p_id: id });
+  const { data, error } = await signappDb().rpc('get_envelope_admin', { p_id: id });
   if (error) throw new Error(error.message || 'Could not load envelope');
   return data ? dbRowToEnvelope(data as DbEnvelopeRow) : null;
 }
 
 export async function adminVoid(id: string): Promise<Envelope> {
-  const { data, error } = await supabase.rpc('admin_void', { p_id: id });
+  const { data, error } = await signappDb().rpc('admin_void', { p_id: id });
   if (error) throw new Error(error.message || 'Could not void envelope');
   return dbRowToEnvelope(data as DbEnvelopeRow);
 }
 
 export async function adminExtend(id: string, days = 7): Promise<Envelope> {
-  const { data, error } = await supabase.rpc('admin_extend', { p_id: id, p_days: days });
+  const { data, error } = await signappDb().rpc('admin_extend', { p_id: id, p_days: days });
   if (error) throw new Error(error.message || 'Could not extend envelope');
   return dbRowToEnvelope(data as DbEnvelopeRow);
 }
 
-/**
- * The ONLY path that moves a client-signed envelope ('signed') to 'completed'.
- * Stores the company countersignature. Throws if the client has not yet signed.
- */
 export async function adminCountersign(id: string, signature: Signature): Promise<Envelope> {
-  const { data, error } = await supabase.rpc('admin_countersign', {
+  const { data, error } = await signappDb().rpc('admin_countersign', {
     p_id: id,
     p_signature: signature as unknown as Record<string, unknown>,
   });
@@ -313,29 +313,19 @@ export interface DeleteEnvelopeResult {
   deleted_at: string;
 }
 
-/**
- * Permanently deletes ONE envelope (plus its signer records) by its UUID via
- * the secure `admin_delete_envelope` RPC. Never identified by title or email.
- * Safe for every envelope status. Throws an Error on failure so the caller can
- * keep the envelope in the table and surface a friendly message.
- *
- * Also removes the envelope's attachment files from private Storage (best
- * effort) before deleting the database rows, so no orphaned objects remain.
- */
 export async function deleteEnvelope(id: string): Promise<void> {
-  // Best-effort: remove attachment files from private Storage FIRST.
   try {
-    const { data } = await supabase.rpc('get_envelope_admin', { p_id: id });
+    const { data } = await signappDb().rpc('get_envelope_admin', { p_id: id });
     const env = data ? dbRowToEnvelope(data as DbEnvelopeRow) : null;
     if (env?.attachments?.length) {
       const paths = env.attachments.map((a) => a.storagePath);
       await supabase.storage.from('attachments').remove(paths);
     }
   } catch {
-    // If attachment cleanup fails, still continue with the DB delete.
+    // Best-effort attachment cleanup before deleting DB rows.
   }
 
-  const { error } = await supabase.rpc('admin_delete_envelope', { p_id: id });
+  const { error } = await signappDb().rpc('admin_delete_envelope', { p_id: id });
   if (error) throw new Error(error.message || 'Could not delete envelope');
 }
 

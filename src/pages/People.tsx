@@ -4,6 +4,8 @@ import { ContactTable } from '../components/contacts/ContactTable';
 import { ContactEditor } from '../components/contacts/ContactEditor';
 
 import { listPeople, deletePerson } from '../services/people';
+import { pushToast } from '../lib/toast';
+import { toErrorMessage } from '../lib/utils';
 
 import type { Contact } from '../types/contact';
 
@@ -21,9 +23,9 @@ export function People() {
       setError(null);
       const data = await listPeople();
       setPeople(data);
-    } catch (err: any) {
+    } catch (err) {
       console.error('SUPABASE PEOPLE ERROR:', err);
-      setError(err.message || 'Failed to load people');
+      setError(toErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -45,39 +47,48 @@ export function People() {
   };
 
   const doDelete = async (id: string) => {
-    if (confirm('Delete this person? This removes the row from Supabase.')) {
+    if (!confirm('Delete this person? This removes the row from Supabase.')) return;
+    try {
       await deletePerson(id);
+      pushToast('Removed');
       await loadPeople();
+    } catch (err) {
+      pushToast('Could not delete person: ' + toErrorMessage(err));
     }
   };
-
-  if (loading) {
-    return <div style={{ padding: 30 }}>Loading people...</div>;
-  }
-
-  if (error) {
-    return (
-      <div style={{ padding: 30, color: 'red' }}>
-        Error: {error}
-      </div>
-    );
-  }
 
   return (
     <div>
       <div className="section-title">
         <h2>Employees &amp; vendors</h2>
         <button className="btn primary" onClick={openNew}>
-          ＋ New person
+          + Add person
         </button>
       </div>
 
-      <div className="card" style={{ padding: 20 }}>
-        <ContactTable
-          people={people}
-          onEdit={openEdit}
-          onDelete={doDelete}
-        />
+      {error && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 14,
+            borderColor: 'var(--danger)',
+            color: 'var(--danger)',
+          }}
+        >
+          Error loading people: {error}
+        </div>
+      )}
+
+      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+        {loading ? (
+          <div className="empty">Loading people…</div>
+        ) : (
+          <ContactTable
+            people={people}
+            onEdit={openEdit}
+            onDelete={doDelete}
+          />
+        )}
       </div>
 
       <ContactEditor

@@ -70,13 +70,15 @@ export async function uploadAttachment(
     throw new Error(`Upload failed: ${toErrorMessage(uploadError)}`);
   }
 
-  const { data: attId, error: dbError } = await supabase.rpc('save_attachment_metadata', {
-    p_envelope_id: envelopeId,
-    p_file_name: file.name,
-    p_storage_path: storagePath,
-    p_mime_type: file.type,
-    p_file_size: file.size,
-  });
+  const { data: attId, error: dbError } = await supabase
+    .schema('signapp')
+    .rpc('save_attachment_metadata', {
+      p_envelope_id: envelopeId,
+      p_file_name: file.name,
+      p_storage_path: storagePath,
+      p_mime_type: file.type,
+      p_file_size: file.size,
+    });
 
   if (dbError) {
     // Roll back the Storage object.
