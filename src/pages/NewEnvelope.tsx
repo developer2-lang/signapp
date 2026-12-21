@@ -9,6 +9,7 @@ import { sendEnvelopeEmail } from '../services/email';
 import { pushToast } from '../lib/toast';
 import { listTemplates } from '../services/templates';
 import { listPeople } from '../services/people';
+import { loadPdfImagesFromPath, type RenderedPdfPage } from '../lib/pdfPages';
 import {
   validateAttachmentFile,
   uploadAttachments,
@@ -17,6 +18,70 @@ import {
 import type { Envelope, RecipientRole } from '../types/envelope';
 import type { Template } from '../types/template';
 import type { Contact } from '../types/contact';
+
+function TemplatePdfPreview({
+  template,
+  fallbackBody,
+  fallbackHeader,
+}: {
+  template: Template;
+  fallbackBody: string;
+  fallbackHeader: React.ReactNode;
+}) {
+  const [pages, setPages] = useState<RenderedPdfPage[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPages(null);
+    if (!template.originalFilePath || template.originalMimeType?.toLowerCase() !== 'pdf') {
+      return;
+    }
+    loadPdfImagesFromPath(template.originalFilePath, template.originalMimeType, 1.4)
+      .then((res) => {
+        if (!cancelled && res) setPages(res);
+      })
+      .catch(() => {
+        /* fallback to text view */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [template.originalFilePath, template.originalMimeType]);
+
+  if (pages && pages.length > 0) {
+    return (
+      <div
+        className="doc-paper"
+        style={{ maxHeight: 420, overflowY: 'auto', padding: 14 }}
+      >
+        {pages.map((pg, i) => (
+          <img
+            key={i}
+            src={pg.dataUrl}
+            alt={`Template page ${i + 1}`}
+            style={{
+              width: '100%',
+              display: 'block',
+              border: '1px solid var(--line)',
+              borderRadius: 4,
+              marginBottom: i < pages.length - 1 ? 12 : 0,
+            }}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="doc-paper"
+      style={{ maxHeight: 340, overflowY: 'auto', padding: '28px 32px', fontSize: 12.5 }}
+    >
+      {fallbackHeader}
+      {esc(fallbackBody)}
+    </div>
+  );
+}
 
 const STEP_LABELS = ['Template', 'Recipients', 'Fields', 'Preview', 'Review & send'];
 
@@ -729,13 +794,11 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
                   </div>
                 );
                 return (
-                  <div
-                    className="doc-paper"
-                    style={{ maxHeight: 340, overflowY: 'auto', padding: '28px 32px', fontSize: 12.5 }}
-                  >
-                    {prevHeader}
-                    {esc(body)}
-                  </div>
+                  <TemplatePdfPreview
+                    template={tpl}
+                    fallbackBody={body}
+                    fallbackHeader={prevHeader}
+                  />
                 );
               })()}
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>

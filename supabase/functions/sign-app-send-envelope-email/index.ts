@@ -27,6 +27,7 @@ function corsHeadersFor(req: Request): HeadersInit {
     'http://127.0.0.1:5174',
     'http://127.0.0.1:5173',
     'https://signapp-git-main-developer2-dcb5.vercel.app',
+    'https://sig-git-main-developer2-dcb5.vercel.app',
     ...envOrigins,
   ];
   const origin = req.headers.get('origin') ?? '';
@@ -514,7 +515,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: env, error: envErr } = await signapp
       .from('signapp_envelopes')
-      .select('id, title, template_name, signer_name, signer_email, signing_token, access_code, status')
+      .select('id, template_id, title, template_name, signer_name, signer_email, signing_token, access_code, status')
       .eq('id', envelopeId)
       .maybeSingle();
 
@@ -695,6 +696,43 @@ Deno.serve(async (req: Request) => {
       attachmentOk = fetched.ok;
       if (fetched.failed.length > 0) {
         skippedAttachments.push(...fetched.failed.map((f) => f.file_name));
+      }
+    }
+
+    // Also attach the exact original template PDF (preserving logo, header,
+    // yellow divider, fonts & footer) when the envelope uses an uploaded PDF.
+    if (env.template_id) {
+      try {
+        const { data: tplRow } = await supabase
+          .from('sign_app_templates')
+          .select('file_path, file_name, file_extension, file_size')
+          .eq('id', env.template_id)
+          .maybeSingle();
+        if (tplRow?.file_path && String(tplRow.file_extension ?? '').toLowerCase() === 'pdf') {
+          const { data: tplBlob, error: tplErr } = await supabase.storage
+            .from('templates pdf')
+            .download(tplRow.file_path);
+          if (!tplErr && tplBlob) {
+            const tplBytes = await blobToUint8Array(tplBlob);
+            if (tplBytes.length <= MAX_ATTACHMENT_SIZE) {
+              const tplFilename = tplRow.file_name || `${env.template_name || 'Document'}.pdf`;
+              attachmentParts = [
+                { filename: tplFilename, contentType: 'application/pdf', data: tplBytes },
+                ...(attachmentParts ?? []),
+              ];
+              attachmentOk = [
+                {
+                  file_name: tplFilename,
+                  mime_type: 'application/pdf',
+                  file_size: tplRow.file_size ?? tplBytes.length,
+                },
+                ...attachmentOk,
+              ];
+            }
+          }
+        }
+      } catch (tplAttachErr) {
+        console.error(`[${FN_NAME}] could not attach original template PDF:`, tplAttachErr);
       }
     }
 

@@ -7,7 +7,7 @@ import {
   getActiveRecipient,
   sendCompletionEmails,
 } from './email';
-import { getPDFBytes } from '../lib/pdf';
+import { getPDFBytesAsync } from '../lib/pdf';
 import { toErrorMessage } from '../lib/utils';
 
 function signappDb() {
@@ -190,7 +190,7 @@ export async function sendCompletionAfterSign(
   // reuse the exact same bytes for BOTH the stored copy (served by the "View
   // completed document" button) and the real MIME email attachment, so the
   // document opened by the button is identical to the one attached.
-  const pdfBytes = getPDFBytes(env);
+  const pdfBytes = await getPDFBytesAsync(env);
   const pdfBase64 = toBase64(pdfBytes);
 
   const recipientIds = signed.map((r) => r.id);

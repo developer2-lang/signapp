@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { getDB } from './store';
 import { fmt } from '../lib/utils';
+import { loadTemplatePdfImages, type RenderedPdfPage } from './pdfPages';
 import type { Envelope } from '../types/envelope';
 import type { AppDB } from '../types/db';
 import { pushToast } from './toast';
@@ -76,8 +77,43 @@ function generatePDFDoc(e: Envelope, s: CompanySettings): jsPDF {
   });
   y += 26;
 
-  // Signatures
-  const sigY = y > 640 ? (doc.addPage(), (y = 80)) : y;
+  // Signatures + Certificate of Completion
+  const sigY = y > 640 ? (doc.addPage(), 80) : y;
+  appendSignaturesAndCertificate(doc, e, s, sigY, false);
+  return doc;
+}
+
+/**
+ * Shared helper that draws the signature slots + Certificate of Completion page.
+ */
+function appendSignaturesAndCertificate(
+  doc: jsPDF,
+  e: Envelope,
+  s: CompanySettings,
+  startSigY: number,
+  drawHeading: boolean,
+): void {
+  const W = 595;
+  const M = 56;
+  const CW = W - M * 2;
+  let sigY = startSigY;
+
+  if (drawHeading) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text('SIGNATURES', M, sigY);
+    sigY += 8;
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(110);
+    doc.text(`ENVELOPE ${e.id.toUpperCase()}`, M, sigY + 6);
+    doc.setTextColor(0);
+    sigY += 16;
+    doc.setLineWidth(1.2);
+    doc.line(M, sigY, W - M, sigY);
+    sigY += 26;
+  }
+
   const drawSig = (sig: Envelope['signature'], x: number, who: string, meta: string[]) => {
     let yy = sigY;
     if (sig) {
@@ -122,12 +158,9 @@ function generatePDFDoc(e: Envelope, s: CompanySettings): jsPDF {
     ? e.recipients.slice().sort((a, b) => a.order - b.order)
     : [];
   const hasCounterRole = recipients.some((r) => r.role === 'countersigner');
-  const slots = recipients.length > 0 ? recipients : [];
 
-  // Render recipient signature slots side by side (two columns).
-  slots.forEach((r, i) => {
-    const col = 2;
-    const x = M + (i % col) * 250;
+  recipients.forEach((r, i) => {
+    const x = M + (i % 2) * 250;
     const verb = r.role === 'countersigner' ? 'countersigned' : 'signed';
     drawSig(
       r.signature,
@@ -139,7 +172,6 @@ function generatePDFDoc(e: Envelope, s: CompanySettings): jsPDF {
     );
   });
 
-  // Legacy single-recipient + company countersign fallback (no recipients list).
   if (recipients.length === 0) {
     drawSig(
       e.signature,
@@ -166,7 +198,7 @@ function generatePDFDoc(e: Envelope, s: CompanySettings): jsPDF {
 
   // Certificate of completion
   doc.addPage();
-  y = 64;
+  let y = 64;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.text('CERTIFICATE OF COMPLETION', M, y);
@@ -260,24 +292,77 @@ function generatePDFDoc(e: Envelope, s: CompanySettings): jsPDF {
     M,
     y,
   );
+}
+
+/**
+ * Generate a jsPDF preserving every original PDF page (exact logo, header,
+ * yellow bar, fonts, tables & footer), followed by a Signatures section and
+ * the Certificate of Completion.
+ */
+function buildPDFWithOriginalPages(
+  e: Envelope,
+  s: CompanySettings,
+  pages: RenderedPdfPage[],
+): jsPDF {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const W = 595;
+  const H = 842;
+
+  pages.forEach((pg, idx) => {
+    if (idx > 0) doc.addPage();
+    // Fit original page cleanly inside A4 preserving aspect ratio.
+    const ratio = pg.width / pg.height;
+    let drawW = W;
+    let drawH = drawW / ratio;
+    if (drawH > H) {
+      drawH = H;
+      drawW = drawH * ratio;
+    }
+    const offsetX = (W - drawW) / 2;
+    const offsetY = (H - drawH) / 2;
+    doc.addImage(pg.dataUrl, 'JPEG', offsetX, offsetY, drawW, drawH, undefined, 'FAST');
+  });
+
+  // Add a clean signatures page so original PDF footer/layout is never covered.
+  doc.addPage();
+  appendSignaturesAndCertificate(doc, e, s, 64, true);
   return doc;
 }
 
 /**
  * Generate and download the final signed PDF for a completed (or in-progress)
- * envelope. The data is passed in (the envelope now lives in Supabase); the
- * company settings are still read from the local store.
+ * envelope. Preserves the exact original PDF template (logo, header, footer)
+ * when available; otherwise falls back to the text-based renderer.
  */
-export function downloadPDF(e: Envelope): void {
+export async function downloadPDF(e: Envelope): Promise<void> {
   const s = getDB().settings;
-  const doc = generatePDFDoc(e, s);
+  const pages = await loadTemplatePdfImages(e.templateId, 2);
+  const doc =
+    pages && pages.length > 0
+      ? buildPDFWithOriginalPages(e, s, pages)
+      : generatePDFDoc(e, s);
   doc.save(`${e.title.replace(/[^\w\- ]/g, '')}.pdf`);
   pushToast('PDF downloaded');
 }
 
 /**
- * Generate the final signed PDF and return its raw bytes as a Uint8Array.
- * Used by the completion email flow to attach the PDF to emails.
+ * Async version of getPDFBytes that embeds the exact original template PDF
+ * (logo, header, yellow divider, typography & footer) into the final signed
+ * PDF attached to completion emails.
+ */
+export async function getPDFBytesAsync(e: Envelope): Promise<Uint8Array> {
+  const s = getDB().settings;
+  const pages = await loadTemplatePdfImages(e.templateId, 2);
+  const doc =
+    pages && pages.length > 0
+      ? buildPDFWithOriginalPages(e, s, pages)
+      : generatePDFDoc(e, s);
+  return new Uint8Array(doc.output('arraybuffer'));
+}
+
+/**
+ * Generate the final signed PDF and return its raw bytes as a Uint8Array (sync
+ * fallback for text-only templates).
  */
 export function getPDFBytes(e: Envelope): Uint8Array {
   const s = getDB().settings;

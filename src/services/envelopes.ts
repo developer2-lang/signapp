@@ -198,6 +198,7 @@ export function dbRowToEnvelope(row: DbEnvelopeRow): Envelope {
 
   return {
     id: row.id,
+    templateId: row.template_id ?? null,
     title: row.title ?? 'Untitled document',
     templateName: row.template_name ?? '',
     body: row.body ?? '',

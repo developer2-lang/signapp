@@ -63,6 +63,7 @@ export interface EnvelopeAttachment {
 
 export interface Envelope {
   id: string;
+  templateId?: string | null;
   title: string;
   templateName: string;
   body: string;
