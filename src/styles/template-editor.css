@@ -3,6 +3,67 @@
 .te-panel {
   font-size: 13.5px;
 }
+.te-panel-modern {
+  padding: 16px 14px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+}
+.te-section-head {
+  font-family: var(--disp);
+  font-size: 14px;
+  font-weight: 700;
+  color: #111827;
+  margin-bottom: 10px;
+}
+.te-panel-divider {
+  height: 1px;
+  background: #eef1f5;
+  margin: 16px 0;
+}
+.te-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.te-item-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #eaedf2;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.te-item-card:hover {
+  background: #f5f8ff;
+  border-color: #c7d6fb;
+  box-shadow: 0 2px 6px rgba(32, 56, 200, 0.06);
+}
+.te-item-card:active {
+  background: #e9effe;
+  border-color: #93b0f8;
+}
+.te-item-icon {
+  width: 26px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.te-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .te-item {
   padding: 7px 10px;
   border-radius: 7px;
@@ -24,7 +85,7 @@
   margin-top: 8px;
 }
 .te-table-picker {
-  margin: -2px 0 10px;
+  margin: 6px 0 4px;
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -94,6 +155,9 @@
   box-shadow: 0 2px 22px rgba(20, 22, 28, 0.16);
   transform-origin: top left;
   border: 1px solid #d9dad5;
+}
+.te-sheet.te-sheet-multipage {
+  background: #fff !important;
 }
 .te-sheet-preview {
   box-shadow: 0 2px 18px rgba(20, 22, 28, 0.12);

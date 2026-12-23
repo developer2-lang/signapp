@@ -41,9 +41,29 @@ function readImageSize(src: string): Promise<{ w: number; h: number }> {
 }
 
 /** Next free spot for click-to-add elements (simple cascade). */
-function nextSpot(elements: EditorElement[]): { x: number; y: number } {
+function nextSpot(elements: EditorElement[], pageHeight: number): { x: number; y: number } {
   const y = elements.reduce((m, el) => Math.max(m, el.y + el.height), 0) + 32;
-  return { x: 56, y: Math.min(Math.max(y, 60), PAGE_H - 120) };
+  return { x: 56, y: Math.min(Math.max(y, 60), pageHeight - 120) };
+}
+
+function estimateTextDocumentHeight(text: string): number {
+  const visualLines = text.split('\n').reduce(
+    (count, line) => count + Math.max(1, Math.ceil(line.length / 80)),
+    0,
+  );
+  const contentHeight = Math.max(90, visualLines * 22 + 40);
+  return Math.max(PAGE_H, Math.ceil((contentHeight + 112) / PAGE_H) * PAGE_H);
+}
+
+function isPdfPageBackground(el: EditorElement): boolean {
+  return (
+    el.type === 'image' &&
+    (el.pageBackground ||
+      (el.x === 0 &&
+        el.y === 0 &&
+        el.width >= PAGE_W - 2 &&
+        el.height >= 100))
+  );
 }
 
 function OriginalPdfPreview({
@@ -115,6 +135,7 @@ export function TemplateEditorPage({
   const [name, setName] = useState('');
   const [kind, setKind] = useState<TemplateKind>('employee');
   const [elements, setElements] = useState<EditorElement[]>([]);
+  const [documentHeight, setDocumentHeight] = useState(PAGE_H);
   const [layoutId, setLayoutId] = useState<string | null>(null);
   const [letterhead, setLetterhead] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
@@ -230,6 +251,7 @@ export function TemplateEditorPage({
     setName('');
     setKind('employee');
     setElements([]);
+    setDocumentHeight(PAGE_H);
     clearHistory();
     setLayoutId(null);
     setLetterhead(null);
@@ -245,6 +267,7 @@ export function TemplateEditorPage({
     setName(t.name);
     setKind(t.kind);
     setLayoutId(t.id);
+    setDocumentHeight(t.layout?.pageHeight ?? PAGE_H);
     setLetterhead(t.letterhead);
     setOriginalMeta({
       originalFilePath: t.originalFilePath,
@@ -258,31 +281,89 @@ export function TemplateEditorPage({
     setPreview(false);
     clearHistory();
 
-    if (t.layout && Array.isArray(t.layout.elements) && t.layout.elements.length > 0) {
-      setElements(t.layout.elements.map(cloneElement));
+    const savedLayout = t.layout;
+    const hasLayout =
+      savedLayout && Array.isArray(savedLayout.elements) && savedLayout.elements.length > 0;
+    const pdfPath =
+      t.originalMimeType?.toLowerCase() === 'pdf' ? t.originalFilePath : null;
+    const savedPageBackgroundCount = savedLayout?.elements.filter(isPdfPageBackground).length ?? 0;
+    const hasLegacyPdfBackground = savedLayout?.elements.some(
+      (el) => isPdfPageBackground(el) && !el.pageBackground,
+    );
+    const expectedPageCount = Math.max(
+      1,
+      Math.round(((savedLayout?.pageHeight ?? PAGE_H) + 24) / (PAGE_H + 24)),
+    );
+    const hasOverflowingPageOneText = savedLayout?.elements.some(
+      (el) =>
+        el.y < PAGE_H &&
+        ((el.y + el.height > PAGE_H &&
+          (el.type === 'text' || el.type === 'heading' || el.type === 'paragraph')) ||
+          (el.type === 'paragraph' &&
+            (el.height > 200 || (el.text?.length ?? 0) > 500))),
+    );
+    const needsPdfLayoutRefresh =
+      !!pdfPath &&
+      (!hasLayout ||
+        (savedLayout?.pageHeight ?? PAGE_H) <= PAGE_H ||
+        savedPageBackgroundCount < expectedPageCount ||
+        hasLegacyPdfBackground ||
+        hasOverflowingPageOneText);
+
+    if (savedLayout && hasLayout && !needsPdfLayoutRefresh) {
+      setElements(savedLayout.elements.map(cloneElement));
       setImportingPdf(false);
-    } else if (t.originalMimeType?.toLowerCase() === 'pdf' && t.originalFilePath) {
-      // Automatically convert the uploaded PDF into the exact visual page
-      // (logo, yellow bar, header, footer graphics) + editable positioned text.
+    } else if (pdfPath) {
+      // Refresh legacy single-page layouts from the source PDF, preserving edits on page one.
       setElements([]);
       setImportingPdf(true);
-      extractEditableElementsFromPdf(t.originalFilePath, PAGE_W, PAGE_H)
-        .then((extracted) => {
-          setElements(extracted);
+      extractEditableElementsFromPdf(pdfPath, PAGE_W, PAGE_H)
+        .then((layout) => {
+          const extractedPageOne = layout.elements.filter((el) => el.y < PAGE_H);
+          const oldForeground = savedLayout
+            ? savedLayout.elements.filter((el) => !isPdfPageBackground(el))
+            : [];
+          const keepExistingPageOneElement = (el: EditorElement) => {
+            if (el.y >= PAGE_H || el.y + el.height > PAGE_H) return false;
+            if (el.type === 'paragraph') {
+              return el.height <= 200 && (el.text?.length ?? 0) <= 500;
+            }
+            if (el.type === 'text' || el.type === 'heading') {
+              return el.height <= 100 && (el.text?.length ?? 0) <= 300;
+            }
+            return true;
+          };
+          const hasExistingPageText = oldForeground.some(
+            (el) =>
+              keepExistingPageOneElement(el) &&
+              (el.type === 'text' || el.type === 'heading' || el.type === 'paragraph'),
+          );
+          const pageOneForeground = hasExistingPageText
+            ? oldForeground.filter(keepExistingPageOneElement)
+            : [
+                ...oldForeground.filter(keepExistingPageOneElement),
+                ...extractedPageOne.filter((el) => !el.pageBackground),
+              ];
+          const laterPages = layout.elements.filter((el) => el.y >= PAGE_H);
+          const pageOneBackground = extractedPageOne.filter((el) => el.pageBackground);
+
+          setElements([...pageOneBackground, ...pageOneForeground, ...laterPages]);
+          setDocumentHeight(layout.pageHeight);
         })
         .catch((err) => {
           console.error('Failed to build editable PDF layout:', err);
           if (t.body.trim()) {
-            const lines = t.body.split('\n').length;
+            const height = estimateTextDocumentHeight(t.body.trim());
             const seed = createElement('paragraph', 56, 56);
             setElements([
               {
                 ...seed,
                 text: t.body.trim(),
                 width: 540,
-                height: Math.max(90, lines * 22 + 40),
+                height: height - 112,
               },
             ]);
+            setDocumentHeight(height);
           }
           pushToast('Loaded plain text — could not extract PDF layout');
         })
@@ -290,16 +371,17 @@ export function TemplateEditorPage({
           setImportingPdf(false);
         });
     } else if (t.body.trim()) {
-      const lines = t.body.split('\n').length;
+      const height = estimateTextDocumentHeight(t.body.trim());
       const seed = createElement('paragraph', 56, 56);
       setElements([
         {
           ...seed,
           text: t.body.trim(),
           width: 540,
-          height: Math.max(90, lines * 22 + 40),
+          height: height - 112,
         },
       ]);
+      setDocumentHeight(height);
       setImportingPdf(false);
     } else {
       setElements([]);
@@ -337,12 +419,12 @@ export function TemplateEditorPage({
       imageInputRef.current?.click();
       return;
     }
-    const spot = nextSpot(elements);
+    const spot = nextSpot(elements, documentHeight);
     addElementAt(kind, mergeField, spot.x, spot.y);
   };
 
   const addTable = (rows: number, cols: number) => {
-    const spot = nextSpot(elements);
+    const spot = nextSpot(elements, documentHeight);
     const el = createTableElement(
       {
         id: uid('el'),
@@ -390,7 +472,7 @@ export function TemplateEditorPage({
         }
         return;
       }
-      const spot = nextSpot(elements);
+      const spot = nextSpot(elements, documentHeight);
       const dims = await readImageSize(src);
       const w = Math.min(420, Math.max(80, dims.w));
       const h = Math.round((w * dims.h) / dims.w);
@@ -450,7 +532,7 @@ export function TemplateEditorPage({
     const layout: TemplateEditorLayout = {
       version: 1,
       pageWidth: PAGE_W,
-      pageHeight: PAGE_H,
+      pageHeight: documentHeight,
       elements,
     };
     const body = bodyFromElements(elements);
@@ -564,7 +646,7 @@ export function TemplateEditorPage({
                   ? {
                       ...x,
                       x: Math.max(0, Math.min(PAGE_W - x.width, x.x + dx * step)),
-                      y: Math.max(0, Math.min(PAGE_H - x.height, x.y + dy * step)),
+                      y: Math.max(0, Math.min(documentHeight - x.height, x.y + dy * step)),
                     }
                   : x,
               ),
@@ -693,13 +775,14 @@ export function TemplateEditorPage({
             <div
               style={{
                 width: PAGE_W * zoom,
-                height: PAGE_H * zoom,
+                height: documentHeight * zoom,
                 margin: '0 auto',
                 position: 'relative',
               }}
             >
               <Sheet
                 elements={elements}
+                pageHeight={documentHeight}
                 selectedId={null}
                 editingId={null}
                 zoom={zoom}
@@ -747,13 +830,14 @@ export function TemplateEditorPage({
               <div
                 style={{
                   width: PAGE_W * zoom,
-                  height: PAGE_H * zoom,
+                  height: documentHeight * zoom,
                   margin: '0 auto',
                   position: 'relative',
                 }}
               >
                 <Sheet
                   elements={elements}
+                  pageHeight={documentHeight}
                   selectedId={selectedId}
                   editingId={editingId}
                   zoom={zoom}

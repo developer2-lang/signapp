@@ -66,6 +66,7 @@ function textStyle(el: EditorElement): CSSProperties {
 
 export interface SheetProps {
   elements: EditorElement[];
+  pageHeight?: number;
   selectedId: string | null;
   editingId: string | null;
   zoom: number;
@@ -161,6 +162,7 @@ function InlineRichEditor({
 
 export function Sheet({
   elements,
+  pageHeight = PAGE_H,
   selectedId,
   editingId,
   zoom,
@@ -241,7 +243,7 @@ export function Sheet({
     if (!d || d.kind !== 'move') return;
     const p = toDoc(e.clientX, e.clientY);
     const maxX = Math.max(0, PAGE_W - d.ow);
-    const maxY = Math.max(0, PAGE_H - d.oh);
+    const maxY = Math.max(0, pageHeight - d.oh);
     onMove(
       d.id,
       clamp(d.ox + (p.x - d.startPX), 0, maxX),
@@ -270,7 +272,7 @@ export function Sheet({
       ny = clamp(d.oy + dy, 0, d.oy + d.oh - MIN_H);
       h = d.oh + (d.oy - ny);
     } else if (vy === 1) {
-      h = clamp(d.oh + dy, MIN_H, PAGE_H - d.oy);
+      h = clamp(d.oh + dy, MIN_H, pageHeight - d.oy);
     }
     onResize(d.id, { x: nx, y: ny, width: w, height: h });
   };
@@ -305,7 +307,7 @@ export function Sheet({
         parsed.kind,
         parsed.mergeField,
         clamp(p.x, 24, PAGE_W - 24),
-        clamp(p.y, 24, PAGE_H - 24),
+        clamp(p.y, 24, pageHeight - 24),
       );
     } catch {
       /* not our payload */
@@ -444,8 +446,8 @@ export function Sheet({
       ref={sheetRef}
       className={`te-sheet ${preview ? 'te-sheet-preview' : ''} ${
         editingId ? 'te-sheet-editing' : ''
-      }`}
-      style={{ width: PAGE_W, height: PAGE_H, transform: `scale(${zoom})` }}
+      } ${pageHeight > PAGE_H ? 'te-sheet-multipage' : ''}`}
+      style={{ width: PAGE_W, height: pageHeight, transform: `scale(${zoom})` }}
       onDragOver={onDragOver}
       onDrop={onDrop}
       onPointerDown={(e) => {
@@ -457,10 +459,11 @@ export function Sheet({
         const selected = !preview && selectedId === el.id;
         const isPageBg =
           el.type === 'image' &&
-          el.x === 0 &&
-          el.y === 0 &&
-          el.width >= PAGE_W - 2 &&
-          el.height >= PAGE_H - 120;
+          (el.pageBackground ||
+            (el.x === 0 &&
+              el.y === 0 &&
+              el.width >= PAGE_W - 2 &&
+              el.height >= 100));
         return (
           <div
             key={el.id}

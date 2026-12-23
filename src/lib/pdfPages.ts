@@ -132,11 +132,16 @@ function detectFontStyle(
  *  - Extracts every text line with exact (x, y) position, size, bold/italic
  *    weight and font family as real editable EditorElements on top.
  */
+export interface EditablePdfLayout {
+  elements: EditorElement[];
+  pageHeight: number;
+}
+
 export async function extractEditableElementsFromPdf(
   filePath: string,
   pageW = 794,
   pageH = 1123,
-): Promise<EditorElement[]> {
+): Promise<EditablePdfLayout> {
   const blob = await downloadTemplateSource(filePath);
   const buf = await blob.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({
@@ -145,170 +150,176 @@ export async function extractEditableElementsFromPdf(
   }).promise;
 
   try {
-    const page = await pdf.getPage(1);
-    const baseVp = page.getViewport({ scale: 1 });
-    const renderScale = (pageW / baseVp.width) * 1.5;
-    const renderVp = page.getViewport({ scale: renderScale });
+    const elements: EditorElement[] = [];
+    const pageGap = 24;
 
-    // 1. Render background graphics layer (logos, yellow line, borders, footer)
-    //    with text drawing suppressed so there is zero double-text ghosting.
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(renderVp.width);
-    canvas.height = Math.round(renderVp.height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas context unavailable');
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber);
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.min(pageW / baseVp.width, pageH / baseVp.height);
+      const offsetX = (pageW - baseVp.width * scale) / 2;
+      const offsetY = (pageH - baseVp.height * scale) / 2;
+      const pageTop = (pageNumber - 1) * (pageH + pageGap);
+      const renderScale = scale * 1.5;
+      const renderVp = page.getViewport({ scale: renderScale });
 
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // Render page graphics with text drawing suppressed; text stays editable below.
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(pageW * 1.5);
+      canvas.height = Math.round(pageH * 1.5);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas context unavailable');
 
-    const origFillText = ctx.fillText.bind(ctx);
-    const origStrokeText = ctx.strokeText.bind(ctx);
-    ctx.fillText = (() => {}) as typeof ctx.fillText;
-    ctx.strokeText = (() => {}) as typeof ctx.strokeText;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    try {
-      await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
-    } finally {
-      ctx.fillText = origFillText;
-      ctx.strokeText = origStrokeText;
-    }
+      const origFillText = ctx.fillText.bind(ctx);
+      const origStrokeText = ctx.strokeText.bind(ctx);
+      ctx.fillText = (() => {}) as typeof ctx.fillText;
+      ctx.strokeText = (() => {}) as typeof ctx.strokeText;
 
-    const bgDataUrl = canvas.toDataURL('image/jpeg', 0.88);
-    const sx = pageW / baseVp.width;
-    const sy = pageH / baseVp.height;
-    const targetH = Math.round(baseVp.height * sx);
-
-    const bgElement: EditorElement = {
-      id: uid('el'),
-      type: 'image',
-      x: 0,
-      y: 0,
-      width: pageW,
-      height: Math.min(pageH, targetH),
-      src: bgDataUrl,
-    };
-
-    // 2. Extract positioned text spans and group them into editable lines.
-    const tc = await page.getTextContent();
-    const styles = (tc.styles ?? {}) as Record<string, { fontFamily?: string }>;
-    const spans: RawSpan[] = [];
-
-    for (const rawItem of tc.items as any[]) {
-      const str = typeof rawItem.str === 'string' ? rawItem.str : '';
-      if (!str || !str.trim()) continue;
-
-      const t = rawItem.transform as number[];
-      const pdfFontSize = Math.max(Math.hypot(t[0], t[1]), Math.hypot(t[2], t[3])) || rawItem.height || 11;
-      const pdfX = t[4];
-      const pdfY = t[5];
-      const pdfW = rawItem.width || 0;
-
-      let realFontName = '';
       try {
-        const fontObj = page.commonObjs.get(rawItem.fontName) as { name?: string } | undefined;
-        if (fontObj?.name) realFontName = fontObj.name;
-      } catch {
-        /* ignore unresolved font */
+        await page.render({
+          canvasContext: ctx,
+          viewport: renderVp,
+          transform: [1, 0, 0, 1, offsetX * 1.5, offsetY * 1.5],
+        }).promise;
+      } finally {
+        ctx.fillText = origFillText;
+        ctx.strokeText = origStrokeText;
       }
-      const fallbackFam = styles[rawItem.fontName]?.fontFamily ?? '';
-      const style = detectFontStyle(realFontName, fallbackFam);
 
-      const x = pdfX * sx;
-      const fontSize = Math.max(8, Math.round(pdfFontSize * sy * 10) / 10);
-      // PDF y is bottom-left baseline; editor y is top edge of the box.
-      const y = Math.max(0, (baseVp.height - pdfY) * sy - fontSize * 1.05);
-      const w = pdfW * sx;
-
-      spans.push({
-        text: str,
-        x,
-        y,
-        w,
-        fontSize,
-        fontName: rawItem.fontName ?? '',
-        bold: style.bold,
-        italic: style.italic,
-        fontFamily: style.fontFamily,
-      });
-    }
-
-    // Sort top-to-bottom, then left-to-right.
-    spans.sort((a, b) => (Math.abs(a.y - b.y) > 4 ? a.y - b.y : a.x - b.x));
-
-    // Group spans into horizontal lines; split if there's a large column gap.
-    const groups: RawSpan[][] = [];
-    for (const sp of spans) {
-      const lastGroup = groups[groups.length - 1];
-      if (!lastGroup) {
-        groups.push([sp]);
-        continue;
-      }
-      const prev = lastGroup[lastGroup.length - 1];
-      const sameRow = Math.abs(sp.y - prev.y) <= Math.max(prev.fontSize, sp.fontSize) * 0.45;
-      const gap = sp.x - (prev.x + prev.w);
-      const smallGap = gap < Math.max(prev.fontSize, sp.fontSize) * 3.5;
-
-      if (sameRow && smallGap) {
-        lastGroup.push(sp);
-      } else {
-        groups.push([sp]);
-      }
-    }
-
-    const textElements: EditorElement[] = groups.map((group) => {
-      const first = group[0];
-      let text = '';
-      let prevRight = first.x;
-      let maxFont = first.fontSize;
-      let boldChars = 0;
-      let totalChars = 0;
-      let italicCount = 0;
-
-      group.forEach((sp, i) => {
-        if (i > 0) {
-          const gap = sp.x - prevRight;
-          if (gap > sp.fontSize * 0.18 && !text.endsWith(' ') && !sp.text.startsWith(' ')) {
-            text += ' ';
-          }
-        }
-        text += sp.text;
-        prevRight = Math.max(prevRight, sp.x + sp.w);
-        maxFont = Math.max(maxFont, sp.fontSize);
-        const len = sp.text.trim().length;
-        totalChars += len;
-        if (sp.bold) boldChars += len;
-        if (sp.italic) italicCount += len;
-      });
-
-      const cleanText = text.replace(/[ \t]+/g, ' ').trim();
-      const isBold = totalChars > 0 && boldChars / totalChars >= 0.45;
-      const isItalic = totalChars > 0 && italicCount / totalChars >= 0.5;
-      const lineWidth = Math.min(
-        pageW - Math.max(0, first.x) - 8,
-        Math.max(80, Math.round(prevRight - first.x + 28)),
-      );
-      const lineHeight = Math.max(20, Math.round(maxFont * 1.48));
-      const isHeading = maxFont >= 18;
-
-      return {
+      elements.push({
         id: uid('el'),
-        type: isHeading ? 'heading' : 'text',
-        x: Math.max(0, Math.round(first.x)),
-        y: Math.max(0, Math.round(first.y)),
-        width: Math.max(60, lineWidth),
-        height: lineHeight,
-        text: cleanText,
-        fontSize: Math.round(maxFont),
-        bold: isBold,
-        italic: isItalic,
-        underline: false,
-        align: 'left',
-        fontFamily: first.fontFamily,
-        lineHeight: 1.25,
-      };
-    });
+        type: 'image',
+        x: 0,
+        y: pageTop,
+        width: pageW,
+        height: pageH,
+        src: canvas.toDataURL('image/jpeg', 0.88),
+        pageBackground: true,
+      });
 
-    return [bgElement, ...textElements];
+      const tc = await page.getTextContent();
+      const styles = (tc.styles ?? {}) as Record<string, { fontFamily?: string }>;
+      const spans: RawSpan[] = [];
+
+      for (const rawItem of tc.items as any[]) {
+        const str = typeof rawItem.str === 'string' ? rawItem.str : '';
+        if (!str || !str.trim()) continue;
+
+        const t = rawItem.transform as number[];
+        const pdfFontSize =
+          Math.max(Math.hypot(t[0], t[1]), Math.hypot(t[2], t[3])) || rawItem.height || 11;
+        const pdfX = t[4];
+        const pdfY = t[5];
+        const pdfW = rawItem.width || 0;
+
+        let realFontName = '';
+        try {
+          const fontObj = page.commonObjs.get(rawItem.fontName) as { name?: string } | undefined;
+          if (fontObj?.name) realFontName = fontObj.name;
+        } catch {
+          /* ignore unresolved font */
+        }
+        const style = detectFontStyle(realFontName, styles[rawItem.fontName]?.fontFamily ?? '');
+
+        const x = pdfX * scale + offsetX;
+        const fontSize = Math.max(8, Math.round(pdfFontSize * scale * 10) / 10);
+        const y = pageTop + offsetY + (baseVp.height - pdfY) * scale - fontSize * 1.05;
+
+        spans.push({
+          text: str,
+          x,
+          y,
+          w: pdfW * scale,
+          fontSize,
+          fontName: rawItem.fontName ?? '',
+          bold: style.bold,
+          italic: style.italic,
+          fontFamily: style.fontFamily,
+        });
+      }
+
+      spans.sort((a, b) => (Math.abs(a.y - b.y) > 4 ? a.y - b.y : a.x - b.x));
+      const groups: RawSpan[][] = [];
+      for (const sp of spans) {
+        const lastGroup = groups[groups.length - 1];
+        if (!lastGroup) {
+          groups.push([sp]);
+          continue;
+        }
+        const prev = lastGroup[lastGroup.length - 1];
+        const sameRow =
+          Math.abs(sp.y - prev.y) <= Math.max(prev.fontSize, sp.fontSize) * 0.45;
+        const gap = sp.x - (prev.x + prev.w);
+        const smallGap = gap < Math.max(prev.fontSize, sp.fontSize) * 3.5;
+
+        if (sameRow && smallGap) lastGroup.push(sp);
+        else groups.push([sp]);
+      }
+
+      elements.push(
+        ...groups.map((group): EditorElement => {
+          const first = group[0];
+          let text = '';
+          let prevRight = first.x;
+          let maxFont = first.fontSize;
+          let boldChars = 0;
+          let totalChars = 0;
+          let italicCount = 0;
+
+          group.forEach((sp, i) => {
+            if (
+              i > 0 &&
+              sp.x - prevRight > sp.fontSize * 0.18 &&
+              !text.endsWith(' ') &&
+              !sp.text.startsWith(' ')
+            ) {
+              text += ' ';
+            }
+            text += sp.text;
+            prevRight = Math.max(prevRight, sp.x + sp.w);
+            maxFont = Math.max(maxFont, sp.fontSize);
+            const len = sp.text.trim().length;
+            totalChars += len;
+            if (sp.bold) boldChars += len;
+            if (sp.italic) italicCount += len;
+          });
+
+          const cleanText = text.replace(/[ \t]+/g, ' ').trim();
+          const isBold = totalChars > 0 && boldChars / totalChars >= 0.45;
+          const isItalic = totalChars > 0 && italicCount / totalChars >= 0.5;
+          const lineWidth = Math.min(
+            pageW - Math.max(0, first.x) - 8,
+            Math.max(80, Math.round(prevRight - first.x + 28)),
+          );
+          const lineHeight = Math.max(20, Math.round(maxFont * 1.48));
+
+          return {
+            id: uid('el'),
+            type: maxFont >= 18 ? 'heading' : 'text',
+            x: Math.max(0, Math.round(first.x)),
+            y: Math.max(pageTop, Math.round(first.y)),
+            width: Math.max(60, lineWidth),
+            height: lineHeight,
+            text: cleanText,
+            fontSize: Math.round(maxFont),
+            bold: isBold,
+            italic: isItalic,
+            underline: false,
+            align: 'left',
+            fontFamily: first.fontFamily,
+            lineHeight: 1.25,
+          };
+        }),
+      );
+    }
+
+    return {
+      elements,
+      pageHeight: pdf.numPages * pageH + (pdf.numPages - 1) * pageGap,
+    };
   } finally {
     await pdf.destroy();
   }

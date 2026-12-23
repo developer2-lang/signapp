@@ -50,7 +50,12 @@ export function AdminShell() {
           Settings
         </button>
       </div>
-      {tab === 'dash' && <Dashboard onOpenEnvelope={openEnvelope} />}
+      {tab === 'dash' && (
+        <Dashboard
+          onOpenEnvelope={openEnvelope}
+          onViewAllEnvelopes={() => go('envelopes')}
+        />
+      )}
       {tab === 'envelopes' && <Envelopes onOpenEnvelope={openEnvelope} />}
       {tab === 'templates' && <Templates onEditTemplate={openTemplateEditor} />}
       {tab === 'template-editor' && (

@@ -45,6 +45,8 @@ export interface EditorElement {
   lineHeight?: number;
   /** image element: data URL produced by the existing compressImage helper */
   src?: string;
+  /** marks a rendered PDF page image as a page background */
+  pageBackground?: boolean;
   /** table element dimensions */
   cols?: number;
   rows?: number;
