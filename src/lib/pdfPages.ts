@@ -1,8 +1,28 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.js?worker';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 import { downloadTemplateSource, getTemplate } from '../services/templates';
 import { uid } from './utils';
 import type { EditorElement } from '../types/template-editor';
+
+// Configure a single shared PDF.js worker URL once (avoids leaking workers or
+// hanging message ports when switching between templates in dev/prod).
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    promise.then(
+      (v) => {
+        window.clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 export interface RenderedPdfPage {
   dataUrl: string;
@@ -19,10 +39,7 @@ export async function renderPdfBlobToImages(
   scale = 2,
 ): Promise<RenderedPdfPage[]> {
   const buf = await blob.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({
-    data: buf,
-    worker: pdfjsLib.PDFWorker.fromPort({ port: new PdfWorker() }),
-  }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
 
   try {
     const pages: RenderedPdfPage[] = [];
@@ -141,19 +158,27 @@ export async function extractEditableElementsFromPdf(
   filePath: string,
   pageW = 794,
   pageH = 1123,
+  onProgress?: (msg: string) => void,
 ): Promise<EditablePdfLayout> {
+  onProgress?.('Downloading PDF…');
   const blob = await downloadTemplateSource(filePath);
   const buf = await blob.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({
-    data: buf,
-    worker: pdfjsLib.PDFWorker.fromPort({ port: new PdfWorker() }),
-  }).promise;
+  const pdf = await withTimeout(
+    pdfjsLib.getDocument({ data: buf }).promise,
+    20000,
+    'PDF load',
+  );
 
   try {
     const elements: EditorElement[] = [];
     const pageGap = 24;
 
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      onProgress?.(
+        pdf.numPages > 1
+          ? `Loading page ${pageNumber} of ${pdf.numPages}…`
+          : 'Loading PDF layout & editable text…',
+      );
       const page = await pdf.getPage(pageNumber);
       const baseVp = page.getViewport({ scale: 1 });
       const scale = Math.min(pageW / baseVp.width, pageH / baseVp.height);
@@ -179,11 +204,17 @@ export async function extractEditableElementsFromPdf(
       ctx.strokeText = (() => {}) as typeof ctx.strokeText;
 
       try {
-        await page.render({
-          canvasContext: ctx,
-          viewport: renderVp,
-          transform: [1, 0, 0, 1, offsetX * 1.5, offsetY * 1.5],
-        }).promise;
+        await withTimeout(
+          page.render({
+            canvasContext: ctx,
+            viewport: renderVp,
+            transform: [1, 0, 0, 1, offsetX * 1.5, offsetY * 1.5],
+          }).promise,
+          15000,
+          `Page ${pageNumber} render`,
+        );
+      } catch (renderErr) {
+        console.warn(`[pdfPages] Page ${pageNumber} background render skipped:`, renderErr);
       } finally {
         ctx.fillText = origFillText;
         ctx.strokeText = origStrokeText;

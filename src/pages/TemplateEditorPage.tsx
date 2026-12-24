@@ -19,6 +19,10 @@ import {
   saveTemplate,
 } from '../services/templates';
 import { extractEditableElementsFromPdf } from '../lib/pdfPages';
+import {
+  extractEditableElementsFromDocx,
+  buildMultiPageTextLayout,
+} from '../lib/docxLayout';
 import type { Template, TemplateKind } from '../types/template';
 import type { EditorElement, TemplateEditorLayout } from '../types/template-editor';
 import '../styles/template-editor.css';
@@ -44,15 +48,6 @@ function readImageSize(src: string): Promise<{ w: number; h: number }> {
 function nextSpot(elements: EditorElement[], pageHeight: number): { x: number; y: number } {
   const y = elements.reduce((m, el) => Math.max(m, el.y + el.height), 0) + 32;
   return { x: 56, y: Math.min(Math.max(y, 60), pageHeight - 120) };
-}
-
-function estimateTextDocumentHeight(text: string): number {
-  const visualLines = text.split('\n').reduce(
-    (count, line) => count + Math.max(1, Math.ceil(line.length / 80)),
-    0,
-  );
-  const contentHeight = Math.max(90, visualLines * 22 + 40);
-  return Math.max(PAGE_H, Math.ceil((contentHeight + 112) / PAGE_H) * PAGE_H);
 }
 
 function isPdfPageBackground(el: EditorElement): boolean {
@@ -151,9 +146,11 @@ export function TemplateEditorPage({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [importingPdf, setImportingPdf] = useState(false);
+  const [importStatus, setImportStatus] = useState('Loading template layout…');
   const [past, setPast] = useState<EditorElement[][]>([]);
   const [future, setFuture] = useState<EditorElement[][]>([]);
   const elementsRef = useRef<EditorElement[]>([]);
+  const loadSeqRef = useRef(0);
   const lastPushRef = useRef<{ kind: string; at: number }>({ kind: '', at: 0 });
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pendingImageId = useRef<string | null>(null);
@@ -281,11 +278,13 @@ export function TemplateEditorPage({
     setPreview(false);
     clearHistory();
 
+    const seq = ++loadSeqRef.current;
     const savedLayout = t.layout;
     const hasLayout =
       savedLayout && Array.isArray(savedLayout.elements) && savedLayout.elements.length > 0;
-    const pdfPath =
-      t.originalMimeType?.toLowerCase() === 'pdf' ? t.originalFilePath : null;
+    const ext = t.originalMimeType?.toLowerCase() ?? '';
+    const pdfPath = ext === 'pdf' ? t.originalFilePath : null;
+    const docxPath = ext === 'docx' ? t.originalFilePath : null;
     const savedPageBackgroundCount = savedLayout?.elements.filter(isPdfPageBackground).length ?? 0;
     const hasLegacyPdfBackground = savedLayout?.elements.some(
       (el) => isPdfPageBackground(el) && !el.pageBackground,
@@ -305,7 +304,6 @@ export function TemplateEditorPage({
     const needsPdfLayoutRefresh =
       !!pdfPath &&
       (!hasLayout ||
-        (savedLayout?.pageHeight ?? PAGE_H) <= PAGE_H ||
         savedPageBackgroundCount < expectedPageCount ||
         hasLegacyPdfBackground ||
         hasOverflowingPageOneText);
@@ -314,11 +312,14 @@ export function TemplateEditorPage({
       setElements(savedLayout.elements.map(cloneElement));
       setImportingPdf(false);
     } else if (pdfPath) {
-      // Refresh legacy single-page layouts from the source PDF, preserving edits on page one.
       setElements([]);
       setImportingPdf(true);
-      extractEditableElementsFromPdf(pdfPath, PAGE_W, PAGE_H)
+      setImportStatus('Loading PDF layout & editable text…');
+      extractEditableElementsFromPdf(pdfPath, PAGE_W, PAGE_H, (msg) => {
+        if (loadSeqRef.current === seq) setImportStatus(msg);
+      })
         .then((layout) => {
+          if (loadSeqRef.current !== seq) return;
           const extractedPageOne = layout.elements.filter((el) => el.y < PAGE_H);
           const oldForeground = savedLayout
             ? savedLayout.elements.filter((el) => !isPdfPageBackground(el))
@@ -351,37 +352,53 @@ export function TemplateEditorPage({
           setDocumentHeight(layout.pageHeight);
         })
         .catch((err) => {
+          if (loadSeqRef.current !== seq) return;
           console.error('Failed to build editable PDF layout:', err);
           if (t.body.trim()) {
-            const height = estimateTextDocumentHeight(t.body.trim());
-            const seed = createElement('paragraph', 56, 56);
-            setElements([
-              {
-                ...seed,
-                text: t.body.trim(),
-                width: 540,
-                height: height - 112,
-              },
-            ]);
-            setDocumentHeight(height);
+            const fallback = buildMultiPageTextLayout(t.body, PAGE_W, PAGE_H);
+            setElements(fallback.elements);
+            setDocumentHeight(fallback.pageHeight);
           }
           pushToast('Loaded plain text — could not extract PDF layout');
         })
         .finally(() => {
-          setImportingPdf(false);
+          if (loadSeqRef.current === seq) setImportingPdf(false);
+        });
+    } else if (docxPath) {
+      setElements([]);
+      setImportingPdf(true);
+      setImportStatus('Loading Word document layout…');
+      extractEditableElementsFromDocx(docxPath, PAGE_W, PAGE_H, (msg) => {
+        if (loadSeqRef.current === seq) setImportStatus(msg);
+      })
+        .then((layout) => {
+          if (loadSeqRef.current !== seq) return;
+          if (layout.elements.length > 0) {
+            setElements(layout.elements);
+            setDocumentHeight(layout.pageHeight);
+          } else if (t.body.trim()) {
+            const fallback = buildMultiPageTextLayout(t.body, PAGE_W, PAGE_H);
+            setElements(fallback.elements);
+            setDocumentHeight(fallback.pageHeight);
+          }
+        })
+        .catch((err) => {
+          if (loadSeqRef.current !== seq) return;
+          console.error('Failed to build editable DOCX layout:', err);
+          if (t.body.trim()) {
+            const fallback = buildMultiPageTextLayout(t.body, PAGE_W, PAGE_H);
+            setElements(fallback.elements);
+            setDocumentHeight(fallback.pageHeight);
+          }
+          pushToast('Loaded plain text — could not convert .docx layout');
+        })
+        .finally(() => {
+          if (loadSeqRef.current === seq) setImportingPdf(false);
         });
     } else if (t.body.trim()) {
-      const height = estimateTextDocumentHeight(t.body.trim());
-      const seed = createElement('paragraph', 56, 56);
-      setElements([
-        {
-          ...seed,
-          text: t.body.trim(),
-          width: 540,
-          height: height - 112,
-        },
-      ]);
-      setDocumentHeight(height);
+      const textLayout = buildMultiPageTextLayout(t.body, PAGE_W, PAGE_H);
+      setElements(textLayout.elements);
+      setDocumentHeight(textLayout.pageHeight);
       setImportingPdf(false);
     } else {
       setElements([]);
@@ -823,7 +840,7 @@ export function TemplateEditorPage({
             />
             {importingPdf && (
               <div className="muted" style={{ padding: '4px 10px 8px' }}>
-                Loading PDF layout &amp; editable text…
+                {importStatus}
               </div>
             )}
             <div className="te-scroll">
