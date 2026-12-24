@@ -47,6 +47,7 @@ interface DragState {
   oy: number;
   ow: number;
   oh: number;
+  started?: boolean;
 }
 
 function textStyle(el: EditorElement): CSSProperties {
@@ -129,13 +130,20 @@ function InlineRichEditor({
     <div
       ref={ref}
       className="te-editarea"
-      style={textStyle(el)}
+      style={{
+        ...textStyle(el),
+        cursor: 'text',
+        userSelect: 'text',
+        caretColor: '#181b21',
+        whiteSpace: 'pre-wrap',
+      }}
       contentEditable
       suppressContentEditableWarning
       data-te-richtext="true"
       onInput={(e) => emit(e.currentTarget)}
       onBlur={onEnd}
       onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (e.ctrlKey || e.metaKey) {
           const k = e.key.toLowerCase();
@@ -242,12 +250,17 @@ export function Sheet({
     const d = dragRef.current;
     if (!d || d.kind !== 'move') return;
     const p = toDoc(e.clientX, e.clientY);
+    const dx = p.x - d.startPX;
+    const dy = p.y - d.startPY;
+    // Small drag threshold so clicking/double-clicking to edit never shifts the box.
+    if (!d.started && Math.hypot(dx, dy) < 4) return;
+    d.started = true;
     const maxX = Math.max(0, PAGE_W - d.ow);
     const maxY = Math.max(0, pageHeight - d.oh);
     onMove(
       d.id,
-      clamp(d.ox + (p.x - d.startPX), 0, maxX),
-      clamp(d.oy + (p.y - d.startPY), 0, maxY),
+      clamp(d.ox + dx, 0, maxX),
+      clamp(d.oy + dy, 0, maxY),
     );
   };
 
@@ -457,6 +470,9 @@ export function Sheet({
       <div className="te-margin" aria-hidden />
       {elements.map((el) => {
         const selected = !preview && selectedId === el.id;
+        const isEditing = !preview && editingId === el.id;
+        const isTextEl =
+          el.type === 'text' || el.type === 'heading' || el.type === 'paragraph';
         const isPageBg =
           el.type === 'image' &&
           (el.pageBackground ||
@@ -464,17 +480,26 @@ export function Sheet({
               el.y === 0 &&
               el.width >= PAGE_W - 2 &&
               el.height >= 100));
+        const cursor = isEditing
+          ? 'text'
+          : isTextEl
+            ? 'text'
+            : selected && !isPageBg
+              ? 'move'
+              : 'default';
         return (
           <div
             key={el.id}
-            className={`te-el ${selected ? 'te-selected' : ''}`}
+            className={`te-el ${selected ? 'te-selected' : ''} ${
+              isEditing ? 'te-editing' : ''
+            }`}
             style={{
               left: el.x,
               top: el.y,
               width: el.width,
               height: el.height,
-              cursor: selected ? 'move' : 'default',
-              zIndex: isPageBg ? 0 : selected ? 20 : 2,
+              cursor,
+              zIndex: isPageBg ? 0 : isEditing ? 30 : selected ? 20 : 2,
             }}
             onPointerDown={(e) => startMove(e, el)}
             onPointerMove={onMoveMove}
@@ -483,7 +508,7 @@ export function Sheet({
             onDoubleClick={(e) => {
               e.stopPropagation();
               if (preview) return;
-              if (el.type === 'text' || el.type === 'heading' || el.type === 'paragraph') {
+              if (isTextEl) {
                 onSelect(el.id);
                 onEditStart(el.id);
               }
@@ -491,6 +516,7 @@ export function Sheet({
           >
             {renderContent(el)}
             {selected &&
+              !isEditing &&
               HANDLES.map((dir) => (
                 <div
                   key={dir}

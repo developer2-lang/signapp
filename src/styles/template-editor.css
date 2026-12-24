@@ -195,10 +195,13 @@
   outline: none;
   background: transparent;
   resize: none;
-  overflow: hidden;
+  overflow: visible;
   color: var(--ink);
   width: 100%;
-  height: 100%;
+  min-height: 100%;
+  cursor: text;
+  user-select: text;
+  caret-color: #181b21;
   z-index: 40;
 }
 .te-merge {
@@ -317,6 +320,12 @@
   outline-offset: 1px;
   z-index: 20;
   background: rgba(32, 56, 200, 0.03);
+}
+.te-selected.te-editing {
+  outline: 1.5px dashed var(--cobalt);
+  outline-offset: 2px;
+  background: rgba(255, 255, 255, 0.94);
+  cursor: text;
 }
 .te-handle {
   position: absolute;

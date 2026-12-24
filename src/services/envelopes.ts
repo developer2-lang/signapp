@@ -1,5 +1,11 @@
 import { supabase } from '../lib/supabaseClient';
 import { sha256, mergeBody, now } from '../lib/utils';
+import {
+  EDITED_LAYOUT_FIELD,
+  removeEditedEnvelopeLayout,
+  uploadEditedEnvelopeLayout,
+} from '../lib/envelopeEditedLayout';
+import type { TemplateEditorLayout } from '../types/template-editor';
 import type { Envelope, EnvelopeAttachment, EnvelopeRecipient, RecipientRole } from '../types/envelope';
 import type { EnvelopeEvent, EnvelopeEventType } from '../types/event';
 import type { Signature } from '../types/signature';
@@ -20,6 +26,10 @@ export interface CreateEnvelopeInput {
   fields: Record<string, string>;
   subject?: string;
   expiryDays?: number;
+  /** Optional customized document body edited directly inside Step 4 Preview. */
+  bodyOverride?: string;
+  /** Optional customized visual layout edited directly inside Step 4 Preview. */
+  editedLayout?: TemplateEditorLayout | null;
 }
 
 function asRole(role: string | null | undefined): RecipientRole {
@@ -241,11 +251,25 @@ export async function createEnvelope(input: CreateEnvelopeInput): Promise<Envelo
   if (!template) throw new Error('Template not selected');
   if (!recipients.length) throw new Error('Add at least one recipient before sending.');
 
-  const body = mergeBody(template.body, fields);
+  const body =
+    input.bodyOverride !== undefined
+      ? input.bodyOverride
+      : mergeBody(template.body, fields);
   const docHash = await sha256(body);
   const expiresAt = new Date(
     Date.now() + (input.expiryDays ?? 7) * 864e5,
   ).toISOString();
+
+  // If the sender edited the document in Step 4 Preview, store the customized
+  // layout in Storage and reference it inside `fields` (no SQL change needed).
+  let layoutPath: string | null = null;
+  const mergedFields: Record<string, unknown> = {
+    ...(fields as unknown as Record<string, unknown>),
+  };
+  if (input.editedLayout) {
+    layoutPath = await uploadEditedEnvelopeLayout(input.editedLayout);
+    mergedFields[EDITED_LAYOUT_FIELD] = layoutPath;
+  }
 
   const payload = recipients
     .slice()
@@ -262,7 +286,7 @@ export async function createEnvelope(input: CreateEnvelopeInput): Promise<Envelo
     p_template_id: template.id,
     p_subject: input.subject?.trim() || template.name,
     p_body: body,
-    p_fields: fields as unknown as Record<string, unknown>,
+    p_fields: mergedFields,
     p_title: `${template.name} — ${payload[0].name}`,
     p_template_name: template.name,
     p_expires_at: expiresAt,
@@ -272,7 +296,10 @@ export async function createEnvelope(input: CreateEnvelopeInput): Promise<Envelo
     p_signing_mode: signingMode,
   });
 
-  if (error) throw new Error(error.message || 'Could not create envelope');
+  if (error) {
+    if (layoutPath) await removeEditedEnvelopeLayout(layoutPath).catch(() => {});
+    throw new Error(error.message || 'Could not create envelope');
+  }
   return dbRowToEnvelope(data as DbEnvelopeRow);
 }
 
@@ -322,7 +349,7 @@ export async function deleteEnvelope(id: string): Promise<void> {
     const env = data ? dbRowToEnvelope(data as DbEnvelopeRow) : null;
     if (env?.attachments?.length) {
       const paths = env.attachments.map((a) => a.storagePath);
-      await supabase.storage.from('attachments').remove(paths);
+      await supabase.storage.from('sign app email attachment').remove(paths);
     }
   } catch {
     // Best-effort attachment cleanup before deleting DB rows.

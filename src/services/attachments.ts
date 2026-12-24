@@ -1,7 +1,7 @@
 import { supabase } from '../lib/supabaseClient';
 import { toErrorMessage } from '../lib/utils';
 
-export const ATTACHMENT_BUCKET = 'attachments';
+export const ATTACHMENT_BUCKET = 'sign app email attachment';
 
 /** MIME types accepted for envelope email attachments. */
 const ALLOWED_TYPES: Record<string, string> = {

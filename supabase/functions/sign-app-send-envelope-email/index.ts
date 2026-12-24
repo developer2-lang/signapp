@@ -429,7 +429,7 @@ async function fetchAttachments(
       continue;
     }
     const { data, error } = await supabase.storage
-      .from('attachments')
+      .from('sign app email attachment')
       .download(att.storage_path);
     if (error || !data) {
       failed.push({ file_name: att.file_name, reason: 'file missing or unreadable in storage' });

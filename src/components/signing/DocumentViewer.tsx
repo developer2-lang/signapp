@@ -1,9 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDb } from '../../lib/useDb';
 import { esc, fmt } from '../../lib/utils';
 import { loadTemplatePdfImages, type RenderedPdfPage } from '../../lib/pdfPages';
+import {
+  EDITED_LAYOUT_FIELD,
+  loadEditedEnvelopeLayout,
+} from '../../lib/envelopeEditedLayout';
+import { Sheet } from '../templateEditor/Sheet';
+import { PAGE_H, PAGE_W } from '../templateEditor/editorModel';
 import type { Envelope } from '../../types/envelope';
 import type { Signature } from '../../types/signature';
+import type { TemplateEditorLayout } from '../../types/template-editor';
 
 function SigSlot({
   sig,
@@ -32,14 +39,80 @@ function SigSlot({
   );
 }
 
+function ScaledEditedSheet({ layout }: { layout: TemplateEditorLayout }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(0.82);
+
+  useEffect(() => {
+    const update = () => {
+      const w = wrapRef.current?.clientWidth ?? PAGE_W;
+      setZoom(Math.min(1, Math.max(0.35, (w - 4) / PAGE_W)));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    if (wrapRef.current) ro.observe(wrapRef.current);
+    return () => ro.disconnect();
+  }, []);
+
+  const h = layout.pageHeight || PAGE_H;
+
+  return (
+    <div ref={wrapRef} style={{ width: '100%', overflow: 'hidden' }}>
+      <div style={{ width: PAGE_W * zoom, height: h * zoom, margin: '0 auto', position: 'relative' }}>
+        <Sheet
+          elements={layout.elements}
+          pageHeight={h}
+          selectedId={null}
+          editingId={null}
+          zoom={zoom}
+          preview
+          onSelect={() => {}}
+          onMove={() => {}}
+          onResize={() => {}}
+          onEditStart={() => {}}
+          onEditChange={() => {}}
+          onEditEnd={() => {}}
+          onCellChange={() => {}}
+          onImageUpload={() => {}}
+          onDropAdd={() => {}}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function DocumentViewer({ env }: { env: Envelope }) {
   const db = useDb();
   const s = db.settings;
+  const [editedLayout, setEditedLayout] = useState<TemplateEditorLayout | null>(null);
   const [pdfPages, setPdfPages] = useState<RenderedPdfPage[] | null>(null);
+
+  const editedPath = env.fields?.[EDITED_LAYOUT_FIELD];
 
   useEffect(() => {
     let cancelled = false;
+    setEditedLayout(null);
     setPdfPages(null);
+
+    if (editedPath) {
+      loadEditedEnvelopeLayout(editedPath)
+        .then((layout) => {
+          if (!cancelled && layout) {
+            setEditedLayout(layout);
+          } else if (!cancelled && env.templateId) {
+            loadTemplatePdfImages(env.templateId, 1.8).then((pages) => {
+              if (!cancelled && pages) setPdfPages(pages);
+            });
+          }
+        })
+        .catch(() => {
+          /* fallback below */
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (!env.templateId) return;
     loadTemplatePdfImages(env.templateId, 1.8)
       .then((pages) => {
@@ -51,9 +124,8 @@ export function DocumentViewer({ env }: { env: Envelope }) {
     return () => {
       cancelled = true;
     };
-  }, [env.templateId]);
+  }, [editedPath, env.templateId]);
 
-  // Prefer the recipients list when available; fall back to the single signer.
   const recipients = env.recipients.length > 0
     ? env.recipients.slice().sort((a, b) => a.order - b.order)
     : [];
@@ -81,8 +153,28 @@ export function DocumentViewer({ env }: { env: Envelope }) {
     </div>
   );
 
-  // When the template is an uploaded PDF, show the exact original PDF pages
-  // (preserving logo, header, yellow bar, typography & footer) + signature slots.
+  // 1. Sender customized this envelope inside Step 4 Preview: show exact edited pages!
+  if (editedLayout && editedLayout.elements.length > 0) {
+    return (
+      <div className="doc-paper" style={{ padding: 20 }}>
+        <ScaledEditedSheet layout={editedLayout} />
+        <div
+          style={{
+            borderTop: '1px solid var(--line)',
+            marginTop: 24,
+            paddingTop: 12,
+          }}
+        >
+          <div className="muted" style={{ marginBottom: 4 }}>
+            ENVELOPE {env.id.toUpperCase()} · SIGNATURES
+          </div>
+          {sigBlock}
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Original uploaded PDF template: show exact PDF pages + signature slots.
   if (pdfPages && pdfPages.length > 0) {
     return (
       <div className="doc-paper" style={{ padding: 20 }}>
@@ -116,6 +208,7 @@ export function DocumentViewer({ env }: { env: Envelope }) {
     );
   }
 
+  // 3. Text-only fallback.
   const header = env.letterhead ? (
     <div className="lh-img">
       <img src={env.letterhead} alt="letterhead" />

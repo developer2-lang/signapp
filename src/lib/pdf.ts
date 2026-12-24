@@ -2,6 +2,11 @@ import { jsPDF } from 'jspdf';
 import { getDB } from './store';
 import { fmt } from '../lib/utils';
 import { loadTemplatePdfImages, type RenderedPdfPage } from './pdfPages';
+import {
+  EDITED_LAYOUT_FIELD,
+  loadEditedEnvelopeLayout,
+  renderEditedLayoutToImages,
+} from './envelopeEditedLayout';
 import type { Envelope } from '../types/envelope';
 import type { AppDB } from '../types/db';
 import { pushToast } from './toast';
@@ -329,14 +334,30 @@ function buildPDFWithOriginalPages(
   return doc;
 }
 
+async function resolveEnvelopePages(e: Envelope): Promise<RenderedPdfPage[] | null> {
+  const editedPath = e.fields?.[EDITED_LAYOUT_FIELD];
+  if (editedPath) {
+    try {
+      const layout = await loadEditedEnvelopeLayout(editedPath);
+      if (layout && layout.elements.length > 0) {
+        const rendered = await renderEditedLayoutToImages(layout, 1.8);
+        if (rendered.length > 0) return rendered;
+      }
+    } catch (err) {
+      console.warn('[pdf] Could not render edited layout, falling back to template PDF:', err);
+    }
+  }
+  return loadTemplatePdfImages(e.templateId, 2);
+}
+
 /**
  * Generate and download the final signed PDF for a completed (or in-progress)
- * envelope. Preserves the exact original PDF template (logo, header, footer)
- * when available; otherwise falls back to the text-based renderer.
+ * envelope. Uses the sender's edited Step 4 layout when present, otherwise
+ * preserves the exact original PDF template (logo, header, footer).
  */
 export async function downloadPDF(e: Envelope): Promise<void> {
   const s = getDB().settings;
-  const pages = await loadTemplatePdfImages(e.templateId, 2);
+  const pages = await resolveEnvelopePages(e);
   const doc =
     pages && pages.length > 0
       ? buildPDFWithOriginalPages(e, s, pages)
@@ -346,13 +367,13 @@ export async function downloadPDF(e: Envelope): Promise<void> {
 }
 
 /**
- * Async version of getPDFBytes that embeds the exact original template PDF
- * (logo, header, yellow divider, typography & footer) into the final signed
- * PDF attached to completion emails.
+ * Async version of getPDFBytes that embeds the sender's edited Step 4 layout
+ * (or the exact original template PDF) into the final signed PDF attached to
+ * completion emails.
  */
 export async function getPDFBytesAsync(e: Envelope): Promise<Uint8Array> {
   const s = getDB().settings;
-  const pages = await loadTemplatePdfImages(e.templateId, 2);
+  const pages = await resolveEnvelopePages(e);
   const doc =
     pages && pages.length > 0
       ? buildPDFWithOriginalPages(e, s, pages)

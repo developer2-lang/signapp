@@ -10,6 +10,10 @@ import { pushToast } from '../lib/toast';
 import { listTemplates } from '../services/templates';
 import { listPeople } from '../services/people';
 import { loadPdfImagesFromPath, type RenderedPdfPage } from '../lib/pdfPages';
+import { EnvelopeInlineEditor } from '../components/envelopes/EnvelopeInlineEditor';
+import { Sheet } from '../components/templateEditor/Sheet';
+import { PAGE_H, PAGE_W, bodyFromElements } from '../components/templateEditor/editorModel';
+import type { TemplateEditorLayout } from '../types/template-editor';
 import {
   validateAttachmentFile,
   uploadAttachments,
@@ -28,26 +32,90 @@ function TemplatePdfPreview({
   fallbackBody: string;
   fallbackHeader: React.ReactNode;
 }) {
+  const isPdf =
+    template.originalMimeType?.toLowerCase() === 'pdf' &&
+    Boolean(template.originalFilePath);
+  const hasSavedLayout = Boolean(
+    template.layout &&
+      Array.isArray(template.layout.elements) &&
+      template.layout.elements.length > 0,
+  );
+
   const [pages, setPages] = useState<RenderedPdfPage[] | null>(null);
+  const [loading, setLoading] = useState(!hasSavedLayout && isPdf);
 
   useEffect(() => {
     let cancelled = false;
     setPages(null);
-    if (!template.originalFilePath || template.originalMimeType?.toLowerCase() !== 'pdf') {
+
+    if (hasSavedLayout || !isPdf) {
+      setLoading(false);
       return;
     }
-    loadPdfImagesFromPath(template.originalFilePath, template.originalMimeType, 1.4)
+
+    setLoading(true);
+    loadPdfImagesFromPath(template.originalFilePath, template.originalMimeType, 1.5)
       .then((res) => {
-        if (!cancelled && res) setPages(res);
+        if (!cancelled && res && res.length > 0) setPages(res);
       })
-      .catch(() => {
-        /* fallback to text view */
+      .catch((err) => {
+        console.warn('[TemplatePdfPreview] Failed to load PDF preview:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
+
     return () => {
       cancelled = true;
     };
-  }, [template.originalFilePath, template.originalMimeType]);
+  }, [hasSavedLayout, isPdf, template.originalFilePath, template.originalMimeType]);
 
+  // 1. Prefer the customized layout saved from Template Editor (exact logo, formatting & edits).
+  if (hasSavedLayout && template.layout) {
+    const h = template.layout.pageHeight || PAGE_H;
+    const zoom = 0.78;
+    return (
+      <div
+        className="doc-paper"
+        style={{ maxHeight: 420, overflowY: 'auto', padding: 14 }}
+      >
+        <div style={{ width: PAGE_W * zoom, height: h * zoom, margin: '0 auto', position: 'relative' }}>
+          <Sheet
+            elements={template.layout.elements}
+            pageHeight={h}
+            selectedId={null}
+            editingId={null}
+            zoom={zoom}
+            preview
+            onSelect={() => {}}
+            onMove={() => {}}
+            onResize={() => {}}
+            onEditStart={() => {}}
+            onEditChange={() => {}}
+            onEditEnd={() => {}}
+            onCellChange={() => {}}
+            onImageUpload={() => {}}
+            onDropAdd={() => {}}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // 2. While downloading/rendering the original PDF, show a clean loading state
+  //    instead of flashing raw unformatted fallback text.
+  if (loading) {
+    return (
+      <div
+        className="doc-paper"
+        style={{ maxHeight: 420, padding: '64px 32px', textAlign: 'center' }}
+      >
+        <span className="muted">Loading original template preview…</span>
+      </div>
+    );
+  }
+
+  // 3. Original uploaded PDF pages (exact logo, header, yellow bar, typography & footer).
   if (pages && pages.length > 0) {
     return (
       <div
@@ -72,6 +140,7 @@ function TemplatePdfPreview({
     );
   }
 
+  // 4. Text-only fallback.
   return (
     <div
       className="doc-paper"
@@ -129,6 +198,9 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
   const [formError, setFormError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<File[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [editingDoc, setEditingDoc] = useState(false);
+  const [editedLayout, setEditedLayout] = useState<TemplateEditorLayout | null>(null);
+  const [draftLayout, setDraftLayout] = useState<TemplateEditorLayout | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -144,6 +216,9 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
       setSigningMode('sequential');
       setAttachments([]);
       setAttachmentError(null);
+      setEditingDoc(false);
+      setEditedLayout(null);
+      setDraftLayout(null);
       listTemplates()
         .then((t) => {
           setTpls(t);
@@ -156,6 +231,13 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Reset per-envelope inline edits whenever the selected template changes.
+  useEffect(() => {
+    setEditingDoc(false);
+    setEditedLayout(null);
+    setDraftLayout(null);
+  }, [tplId]);
 
   const tpl = tpls.find((t) => t.id === tplId);
   const primary = recipients[0] ?? null;
@@ -312,6 +394,12 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
         signingMode,
         fields,
         expiryDays,
+        ...(editedLayout
+          ? {
+              editedLayout,
+              bodyOverride: bodyFromElements(editedLayout.elements),
+            }
+          : {}),
       });
 
       // Upload any envelope attachments ONLY after the envelope exists.
@@ -380,7 +468,7 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
   const firstActive = sent?.recipients?.find((r) => r.status === 'active') ?? sent?.recipients?.[0];
 
   return (
-    <Modal open={open} onClose={onClose} maxWidth={720}>
+    <Modal open={open} onClose={onClose} maxWidth={step === 4 && editingDoc ? 980 : 720}>
       {sent ? (
         <>
           <h3>Envelope {sent.status === 'sent' ? 'sent ✓' : 'created'}</h3>
@@ -780,35 +868,133 @@ export function NewEnvelope({ open, onClose }: { open: boolean; onClose: () => v
 
           {step === 4 && tpl && (
             <>
-              {(() => {
-                const body = mergeBody(tpl.body, fields);
-                const lh = tpl.letterhead || db.settings.letterhead;
-                const prevHeader = lh ? (
-                  <div className="lh-img">
-                    <img src={lh} alt="letterhead" />
+              {editingDoc ? (
+                <EnvelopeInlineEditor
+                  template={tpl}
+                  initialLayout={editedLayout}
+                  mergedBody={mergeBody(tpl.body, fields)}
+                  onChange={setDraftLayout}
+                  onCancel={() => {
+                    setDraftLayout(null);
+                    setEditingDoc(false);
+                  }}
+                  onDone={() => {
+                    if (draftLayout) setEditedLayout(draftLayout);
+                    setEditingDoc(false);
+                    pushToast('Document updated for this envelope ✓');
+                  }}
+                />
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: 10,
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span className="muted" style={{ fontSize: 12.5 }}>
+                        {editedLayout
+                          ? 'Showing your edited version for this envelope.'
+                          : 'Want to fill blanks or change wording before sending?'}
+                      </span>
+                      {editedLayout && <span className="pill completed">Edited ✓</span>}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      {editedLayout && (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          onClick={() => {
+                            setEditedLayout(null);
+                            setDraftLayout(null);
+                            pushToast('Reset to original template');
+                          }}
+                        >
+                          Reset
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => {
+                          setDraftLayout(editedLayout);
+                          setEditingDoc(true);
+                        }}
+                      >
+                        ✎ {editedLayout ? 'Edit again' : 'Edit text'}
+                      </button>
+                    </div>
                   </div>
-                ) : (
-                  <div className="lh">
-                    {esc(db.settings.company).toUpperCase()}
-                    <small>{esc(db.settings.address)}</small>
+                  {editedLayout ? (
+                    <div
+                      className="doc-paper"
+                      style={{ maxHeight: 420, overflowY: 'auto', padding: 14 }}
+                    >
+                      <div
+                        style={{
+                          width: PAGE_W * 0.78,
+                          height: (editedLayout.pageHeight || PAGE_H) * 0.78,
+                          margin: '0 auto',
+                          position: 'relative',
+                        }}
+                      >
+                        <Sheet
+                          elements={editedLayout.elements}
+                          pageHeight={editedLayout.pageHeight || PAGE_H}
+                          selectedId={null}
+                          editingId={null}
+                          zoom={0.78}
+                          preview
+                          onSelect={() => {}}
+                          onMove={() => {}}
+                          onResize={() => {}}
+                          onEditStart={() => {}}
+                          onEditChange={() => {}}
+                          onEditEnd={() => {}}
+                          onCellChange={() => {}}
+                          onImageUpload={() => {}}
+                          onDropAdd={() => {}}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    (() => {
+                      const body = mergeBody(tpl.body, fields);
+                      const lh = tpl.letterhead || db.settings.letterhead;
+                      const prevHeader = lh ? (
+                        <div className="lh-img">
+                          <img src={lh} alt="letterhead" />
+                        </div>
+                      ) : (
+                        <div className="lh">
+                          {esc(db.settings.company).toUpperCase()}
+                          <small>{esc(db.settings.address)}</small>
+                        </div>
+                      );
+                      return (
+                        <TemplatePdfPreview
+                          template={tpl}
+                          fallbackBody={body}
+                          fallbackHeader={prevHeader}
+                        />
+                      );
+                    })()
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
+                    <button className="btn ghost" onClick={() => setStep(3)}>
+                      ← Back
+                    </button>
+                    <button className="btn primary" onClick={() => setStep(5)}>
+                      Review →
+                    </button>
                   </div>
-                );
-                return (
-                  <TemplatePdfPreview
-                    template={tpl}
-                    fallbackBody={body}
-                    fallbackHeader={prevHeader}
-                  />
-                );
-              })()}
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <button className="btn ghost" onClick={() => setStep(3)}>
-                  ← Back
-                </button>
-                <button className="btn primary" onClick={() => setStep(5)}>
-                  Review →
-                </button>
-              </div>
+                </>
+              )}
             </>
           )}
 
