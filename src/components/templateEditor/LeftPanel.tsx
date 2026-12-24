@@ -1,9 +1,5 @@
 import { useState, type ReactNode } from 'react';
 import type { EditorElementType } from '../../types/template-editor';
-import {
-  MERGE_FIELDS,
-  PRIMARY_MERGE_FIELDS,
-} from './editorModel';
 
 export type PaletteAddKind = EditorElementType | 'merge';
 
@@ -185,13 +181,9 @@ export function LeftPanel({
   onAdd: (kind: PaletteAddKind, mergeField?: string) => void;
   onAddTable: (rows: number, cols: number) => void;
 }) {
-  const [showMore, setShowMore] = useState(false);
   const [showTablePicker, setShowTablePicker] = useState(false);
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
-  const visibleFields = showMore
-    ? MERGE_FIELDS
-    : MERGE_FIELDS.filter((f) => PRIMARY_MERGE_FIELDS.includes(f.name));
 
   return (
     <div className="card te-panel te-panel-modern">
@@ -287,37 +279,6 @@ export function LeftPanel({
           />
         ))}
       </div>
-
-      <div className="te-panel-divider" />
-
-      <div className="te-section-head">Merge fields</div>
-      <div className="te-item-list">
-        {visibleFields.map((f) => (
-          <PaletteCard
-            key={f.name}
-            icon={<ItemIcon kind="merge" />}
-            label={`{{${f.name}}}`}
-            mono
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.setData('application/json', dragPayload('merge', f.name));
-              e.dataTransfer.effectAllowed = 'copy';
-            }}
-            onClick={() => onAdd('merge', f.name)}
-            title={`Insert {{${f.name}}} — click to add · or drag onto the document`}
-          />
-        ))}
-      </div>
-      <button
-        type="button"
-        className="btn ghost sm te-more"
-        style={{ width: '100%', justifyContent: 'center' }}
-        onClick={() => setShowMore((v) => !v)}
-      >
-        {showMore
-          ? 'Show fewer fields'
-          : `More merge fields (${MERGE_FIELDS.length - PRIMARY_MERGE_FIELDS.length})`}
-      </button>
 
       <div className="te-panel-divider" />
 
